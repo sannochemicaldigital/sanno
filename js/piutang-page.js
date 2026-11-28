@@ -7,10 +7,10 @@ import { agingPiutang } from './reports.js';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v10.2.2';
+const BUILD = 'v11.53';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
-  ' — Simpan: add_sales_receipt · Hapus: delete_sales_receipt');
+  ' — Simpan: add_sales_receipt_detail (memo: partner + no invoice) · Hapus: delete_sales_receipt');
 
 // ============================================================
 // UTIL
@@ -716,7 +716,7 @@ async function submitPayment() {
   };
   if (isUsd) payload.exchange_rate_buy = rateBuy;
 
-  const { data, error } = await supabase.rpc('add_sales_receipt', { p_payload: payload });
+  const { data, error } = await supabase.rpc('add_sales_receipt_detail', { p_payload: payload });
 
   btn.disabled = false;
   btn.textContent = 'Simpan';

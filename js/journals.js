@@ -280,7 +280,9 @@ export async function reverseJournal(journalId) {
     debit_base: Number(l.credit_base),
     credit_base: Number(l.debit_base),
     tax_code:   l.tax_code,
-    memo:       `Reversal: ${l.memo || ''}`.trim(),
+    // v11.53 — dipotong 255 karakter: memo jurnal pembayaran kini berisi
+    // partner + no invoice (bisa panjang), sedangkan kolom memo VARCHAR(255).
+    memo:       `Reversal: ${l.memo || ''}`.trim().slice(0, 255),
     // mata uang & kurs per baris ikut jurnal asli (kalau kosong -> header)
     currency_code: String(l.currency_code || original.currency_code || 'IDR').trim(),
     exchange_rate: Number(

@@ -768,7 +768,8 @@ async function submitPayment() {
       exchange_rate_buy: currency === 'USD' ? fx : 1,
       allocations: allocs
     };
-    const { data, error } = await supabase.rpc('add_purchase_payment', { p_payload: payload });
+    // v11.53 — pembungkus: RPC asli + label memo (partner + no invoice)
+    const { data, error } = await supabase.rpc('add_purchase_payment_detail', { p_payload: payload });
     if (error) throw error;
 
     const r = data || {};

@@ -290,6 +290,10 @@ function addLine(preset = null) {
       <span class="line-base">Rp 0</span>
     </div>
     <button type="button" class="line-remove" title="Hapus baris">×</button>
+    <div class="lf lf-memo"><label>Keterangan</label>
+      <input type="text" class="line-memo" data-field="memo" maxlength="255"
+             placeholder="opsional — mis. Dana masuk dari Sugimura untuk inv505012">
+    </div>
   `;
   wrap.appendChild(div);
 
@@ -443,6 +447,8 @@ function setLineValues(div, v) {
   }
   if (Number(v.debit) > 0)  div.querySelector('.line-debit').value  = v.debit;
   if (Number(v.credit) > 0) div.querySelector('.line-credit').value = v.credit;
+  // v11.53 — keterangan baris ikut dimuat supaya tidak hilang saat Update.
+  if (v.memo) div.querySelector('.line-memo').value = v.memo;
   auditFxAccount(div);
 }
 
@@ -461,10 +467,16 @@ function collectLines() {
       ? 1
       : (Number(r.querySelector('.line-rate').value) || 0);
 
+    // v11.53 — keterangan per baris (kolom memo journal_lines) ikut dikirim,
+    // supaya label "Dana masuk dari <partner> untuk <invoice>" tidak terhapus
+    // saat jurnal diedit lalu disimpan.
+    const memo = String(r.querySelector('.line-memo')?.value || '').trim() || null;
+
     lines.push({
       account_id, partner_id, currency_code,
       exchange_rate: rate,
       debit, credit,
+      memo,
       debit_base: +(debit * rate).toFixed(2),
       credit_base: +(credit * rate).toFixed(2),
       _row: lines.length + 1
@@ -795,7 +807,8 @@ async function loadEdit(journalId) {
         currency_code: lineCur,
         exchange_rate: lineRate,
         debit:  Number(l.debit)  > 0 ? l.debit  : null,
-        credit: Number(l.credit) > 0 ? l.credit : null
+        credit: Number(l.credit) > 0 ? l.credit : null,
+        memo:   l.memo || null          // v11.53
       });
       row.dataset.curTouched = '1';
     }
