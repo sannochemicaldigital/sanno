@@ -7,10 +7,11 @@ import { agingPiutang } from './reports.js';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.53';
+const BUILD = 'v11.54';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
-  ' — Simpan: add_sales_receipt_detail (memo: partner + no invoice) · Hapus: delete_sales_receipt');
+  ' — Simpan: add_sales_receipt_detail (memo: partner + no invoice) · Hapus: delete_sales_receipt' +
+  ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail');
 
 // ============================================================
 // UTIL
@@ -116,26 +117,35 @@ const state = {
 // ============================================================
 function bindTabs() {
   document.querySelectorAll('.tabs button').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.activeTab = btn.dataset.tab;
-      document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
-      document.getElementById('tab-' + state.activeTab).style.display = 'block';
-
-      if (state.activeTab === 'invoice' && state.canViewInvoice) {
-        await loadInvoices();
-      } else if (state.activeTab === 'aging' && state.canViewAging) {
-        await loadAging();
-      } else if (state.activeTab === 'payment' && state.canViewPayment) {
-        if (!state.paymentsLoaded) {
-          await loadPaymentInvoices();
-          state.paymentsLoaded = true;
-        }
-        await loadPayments();
-      }
-    });
+    btn.addEventListener('click', () => { activateTab(btn.dataset.tab); });
   });
+}
+
+// Aktifkan tab secara programatik (dipakai juga oleh tombol "Bayar Invoice Ini").
+async function activateTab(tabName) {
+  const btn = document.querySelector(`.tabs button[data-tab="${tabName}"]`);
+  if (!btn || btn.style.display === 'none') return false;
+
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
+  const panel = document.getElementById('tab-' + tabName);
+  if (!panel) return false;
+  panel.style.display = 'block';
+  state.activeTab = tabName;
+
+  if (tabName === 'invoice' && state.canViewInvoice) {
+    await loadInvoices();
+  } else if (tabName === 'aging' && state.canViewAging) {
+    await loadAging();
+  } else if (tabName === 'payment' && state.canViewPayment) {
+    if (!state.paymentsLoaded) {
+      await loadPaymentInvoices();
+      state.paymentsLoaded = true;
+    }
+    await loadPayments();
+  }
+  return true;
 }
 
 // ============================================================
@@ -162,12 +172,56 @@ async function loadFilterOptions() {
 }
 
 // ============================================================
+// QUERY — PENCARIAN (dipakai filter invoice tab & picker pembayaran)
+// ============================================================
+// Buang karakter yang merusak sintaks filter PostgREST (koma, kurung, kutip,
+// backslash, wildcard). Tanpa ini, mengetik "," atau "(" di kolom cari membuat
+// query error "failed to parse logic tree".
+function sanitizeTerm(s) {
+  return String(s ?? '').replace(/[,()%*"\\:]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// Cari partner_id dari nama (PostgREST tidak bisa memfilter kolom relasi
+// lewat .or() seperti "partners.name.ilike..."; cara yang benar: cari id dulu).
+async function findPartnerIdsBySearch(search, limit = 100) {
+  const term = sanitizeTerm(search);
+  if (!term) return [];
+  const { data, error } = await supabase
+    .from('partners')
+    .select('id')
+    .ilike('name', `%${term}%`)
+    .limit(limit);
+  if (error) { console.warn('findPartnerIdsBySearch:', error); return []; }
+  return (data || []).map(p => p.id);
+}
+
+// Cari invoice_id dari nomor invoice / nama partner (untuk filter tabel pembayaran).
+async function findInvoiceIdsBySearch(search, limit = 200) {
+  const term = sanitizeTerm(search);
+  if (!term) return [];
+  const partnerIds = await findPartnerIdsBySearch(term);
+  let q = supabase.from('historical_invoices').select('id').limit(limit);
+  q = partnerIds.length
+    ? q.or(`invoice_no.ilike.%${term}%,partner_id.in.(${partnerIds.join(',')})`)
+    : q.ilike('invoice_no', `%${term}%`);
+  const { data, error } = await q;
+  if (error) { console.warn('findInvoiceIdsBySearch:', error); return []; }
+  return (data || []).map(r => r.id);
+}
+
+// ============================================================
 // QUERY — LIST INVOICE
 // ============================================================
-function applyFilters(q) {
+async function applyFilters(q) {
   const f = state.filters;
-  if (f.search) {
-    q = q.or(`invoice_no.ilike.%${f.search}%,partners.name.ilike.%${f.search}%`);
+  const term = sanitizeTerm(f.search);
+  if (term) {
+    const partnerIds = await findPartnerIdsBySearch(term);
+    if (partnerIds.length > 0) {
+      q = q.or(`invoice_no.ilike.%${term}%,partner_id.in.(${partnerIds.join(',')})`);
+    } else {
+      q = q.ilike('invoice_no', `%${term}%`);
+    }
   }
   if (f.partner_id) q = q.eq('partner_id', f.partner_id);
   if (f.sales_rep_id) q = q.eq('sales_rep_id', f.sales_rep_id);
@@ -197,7 +251,7 @@ async function loadInvoices() {
     .order('invoice_no', { ascending: false })
     .range(from, to);
 
-  q = applyFilters(q);
+  q = await applyFilters(q);
 
   const { data, error, count } = await q;
   if (error) {
@@ -244,7 +298,15 @@ async function loadSummary() {
     .from('historical_invoices')
     .select('subtotal, ppn_amount_idr, total_idr, currency', { count: 'exact' });
   const f = state.filters;
-  if (f.search) q = q.ilike('invoice_no', `%${f.search}%`);
+  const term = sanitizeTerm(f.search);
+  if (term) {
+    const partnerIds = await findPartnerIdsBySearch(term);
+    if (partnerIds.length > 0) {
+      q = q.or(`invoice_no.ilike.%${term}%,partner_id.in.(${partnerIds.join(',')})`);
+    } else {
+      q = q.ilike('invoice_no', `%${term}%`);
+    }
+  }
   if (f.partner_id) q = q.eq('partner_id', f.partner_id);
   if (f.sales_rep_id) q = q.eq('sales_rep_id', f.sales_rep_id);
   if (f.status) q = q.eq('status', f.status);
@@ -322,6 +384,7 @@ async function openDetail(invoiceId) {
   const payBody = document.getElementById('detailPaymentsBody');
   const paySummary = document.getElementById('detailPaymentsSummary');
   modal.style.display = 'flex';
+  document.getElementById('detailPayBtn').style.display = 'none';
   headerEl.innerHTML = '<div style="color:#9ca3af;">Memuat...</div>';
   linesEl.innerHTML = '';
   paySection.style.display = 'none';
@@ -338,6 +401,14 @@ async function openDetail(invoiceId) {
     headerEl.innerHTML = `<div style="color:#dc2626;">Error: ${esc(e1.message)}</div>`;
     return;
   }
+
+  // Tombol "Bayar Invoice Ini": hanya untuk role yang boleh mencatat penerimaan
+  // dan invoice masih bisa dibayar (posted / partial).
+  const payBtn = document.getElementById('detailPayBtn');
+  const statusInv = String(inv.status || '').toLowerCase();
+  const bisaBayar = state.canCreatePayment && (statusInv === 'posted' || statusInv === 'partial');
+  payBtn.style.display = bisaBayar ? 'inline-block' : 'none';
+  payBtn.onclick = bisaBayar ? () => bayarDariDetail(inv.id) : null;
 
   document.getElementById('detailTitle').textContent = `Invoice ${inv.invoice_no}`;
   headerEl.innerHTML = `
@@ -486,30 +557,137 @@ async function latestUsdRate() {
 }
 
 // ============================================================
-// TAB PEMBAYARAN
+// TAB PEMBAYARAN — PILIH INVOICE (pencarian, bukan dropdown ribuan baris)
 // ============================================================
-async function loadPaymentInvoices() {
+const PICKER_LIMIT = 30;
+let pickerTimer = null;
+
+function setPickerHint(text) {
+  const el = document.getElementById('pInvoiceHint');
+  if (el) el.textContent = text;
+}
+
+function hidePickerList() {
+  const box = document.getElementById('pInvoiceResults');
+  if (box) box.style.display = 'none';
+}
+
+function resetInvoicePicker(hintText) {
+  state.selectedInvoice = null;
+  state.payInvoicesCache = [];
+  document.getElementById('pInvoice').value = '';
+  document.getElementById('pInvoiceSearch').value = '';
+  hidePickerList();
+  document.getElementById('paymentSummaryCard').style.display = 'none';
+  document.getElementById('pRateBuyWrap').style.display = 'none';
+  document.getElementById('pAmountLabel').textContent = 'Jumlah (IDR)';
+  document.getElementById('pAmountHint').textContent = '';
+  setPickerHint(hintText || 'Ketik untuk mencari, lalu klik invoice yang muncul.');
+}
+
+// Hanya invoice yang masih bisa dibayar (posted / partial) yang ditampilkan.
+async function searchInvoicesForPicker(term) {
+  const t = sanitizeTerm(term);
+  let q = supabase
+    .from('historical_invoices')
+    .select('id, invoice_no, currency, status, total_idr, partner:partners!inner(name)')
+    .in('status', ['posted', 'partial'])
+    .order('invoice_no', { ascending: false })
+    .limit(PICKER_LIMIT);
+  if (t) {
+    const partnerIds = await findPartnerIdsBySearch(t);
+    q = partnerIds.length
+      ? q.or(`invoice_no.ilike.%${t}%,partner_id.in.(${partnerIds.join(',')})`)
+      : q.ilike('invoice_no', `%${t}%`);
+  }
+  const { data, error } = await q;
+  if (error) {
+    console.error('searchInvoicesForPicker:', error);
+    setPickerHint('Gagal memuat daftar invoice: ' + error.message);
+    return [];
+  }
+  return data || [];
+}
+
+function renderPickerList(rows, term) {
+  const box = document.getElementById('pInvoiceResults');
+  state.payInvoicesCache = rows;
+  if (!rows.length) {
+    box.innerHTML = `<div class="combo-empty">Tidak ada invoice (posted/partial) yang cocok` +
+      `${term ? ' dengan "' + esc(term) + '"' : ''}.</div>`;
+    box.style.display = 'block';
+    setPickerHint('Tidak ada hasil.');
+    return;
+  }
+  box.innerHTML = rows.map(r => `
+    <div class="combo-item" data-inv-id="${r.id}">
+      <span class="combo-item-main">${esc(r.invoice_no)}</span>
+      <span class="combo-item-sub">${esc(r.partner?.name || '—')} · ${esc(r.currency)}${r.status === 'partial' ? ' · Partial' : ''}</span>
+    </div>
+  `).join('');
+  box.dataset.hasResult = '1';
+  box.style.display = 'block';
+  box.querySelectorAll('.combo-item').forEach(el => {
+    // cegah blur pada input sebelum event click terdaftar
+    el.addEventListener('mousedown', ev => ev.preventDefault());
+    el.addEventListener('click', () => chooseInvoiceFromPicker(Number(el.dataset.invId)));
+  });
+  setPickerHint(`${rows.length} invoice ditampilkan` +
+    `${rows.length >= PICKER_LIMIT ? ' (maks ' + PICKER_LIMIT + ', perjelas kata kunci)' : ''}` +
+    ` — klik untuk memilih.`);
+}
+
+async function loadPaymentInvoices(term = '', show = false) {
+  const rows = await searchInvoicesForPicker(term);
+  renderPickerList(rows, sanitizeTerm(term));
+  if (!show) {
+    hidePickerList();
+    setPickerHint('Ketik nomor invoice / nama partner untuk mencari.');
+  }
+  return rows;
+}
+
+async function chooseInvoiceFromPicker(invoiceId) {
+  const row = state.payInvoicesCache.find(i => Number(i.id) === Number(invoiceId));
+  document.getElementById('pInvoice').value = String(invoiceId);
+  document.getElementById('pInvoiceSearch').value = row
+    ? `${row.invoice_no} — ${row.partner?.name || ''}`
+    : '';
+  hidePickerList();
+  setPickerHint('Invoice terpilih. Ketik ulang untuk mengganti.');
+  await onInvoiceSelect(invoiceId);
+}
+
+// Dipakai tombol "Bayar Invoice Ini" pada modal detail tab Piutang.
+async function preselectInvoice(invoiceId) {
   const { data, error } = await supabase
     .from('historical_invoices')
-    .select(`id, invoice_no, partner:partners!inner(name), total_idr, currency`)
-    .in('status', ['posted','partial'])
-    .order('invoice_no', { ascending: true });
+    .select('id, invoice_no, currency, status, partner:partners!inner(name)')
+    .eq('id', invoiceId)
+    .single();
+  if (error) { toast('Gagal memuat invoice: ' + error.message, true); return; }
+  state.payInvoicesCache = [data];
+  document.getElementById('pInvoice').value = String(data.id);
+  document.getElementById('pInvoiceSearch').value = `${data.invoice_no} — ${data.partner?.name || ''}`;
+  hidePickerList();
+  setPickerHint('Invoice dipilih dari tab Piutang. Ketik ulang untuk mengganti.');
+  await onInvoiceSelect(data.id);
+}
 
-  if (error) { console.error(error); return; }
-  state.payInvoicesCache = data || [];
-
-  const sel = document.getElementById('pInvoice');
-  sel.innerHTML = '<option value="">— pilih invoice —</option>' +
-    state.payInvoicesCache.map(i =>
-      `<option value="${i.id}">${esc(i.invoice_no)} — ${esc(i.partner?.name || '')} (${esc(i.currency)})</option>`
-    ).join('');
+async function bayarDariDetail(invoiceId) {
+  closeDetail();
+  const ok = await activateTab('payment');
+  if (!ok) { toast('Tab Pembayaran tidak tersedia untuk role Anda', true); return; }
+  state.paymentsLoaded = true;
+  await preselectInvoice(invoiceId);
+  document.getElementById('paymentFormCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 async function onInvoiceSelect(invoiceId) {
   if (!invoiceId) {
     state.selectedInvoice = null;
     document.getElementById('paymentSummaryCard').style.display = 'none';
-    return;
+    return null;
   }
   const { data: inv, error } = await supabase
     .from('historical_invoices')
@@ -518,7 +696,7 @@ async function onInvoiceSelect(invoiceId) {
              partner:partners!inner(name)`)
     .eq('id', invoiceId)
     .single();
-  if (error) { toast('Gagal memuat invoice: ' + error.message, true); return; }
+  if (error) { toast('Gagal memuat invoice: ' + error.message, true); return null; }
   state.selectedInvoice = inv;
 
   const isUsd   = String(inv.currency || 'IDR').toUpperCase() === 'USD';
@@ -562,6 +740,8 @@ async function onInvoiceSelect(invoiceId) {
     rateWrap.style.display = 'none';
     hint.textContent = '';
   }
+
+  return { isUsd, sisa, sisaUsd, status: inv.status };
 }
 
 async function loadPayments() {
@@ -586,7 +766,19 @@ async function loadPayments() {
   const pf = state.payFilters;
   if (pf.from) q = q.gte('payment_date', pf.from);
   if (pf.to) q = q.lte('payment_date', pf.to);
-  if (pf.search) q = q.ilike('invoice.invoice_no', `%${pf.search}%`);
+
+  // Pencarian: nomor invoice ATAU nama partner. Filter relasi bersarang
+  // ("invoice.invoice_no") rapuh di PostgREST, jadi invoice_id dicari dulu.
+  const term = sanitizeTerm(pf.search);
+  if (term) {
+    const invIds = await findInvoiceIdsBySearch(term);
+    if (!invIds.length) {
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:#9ca3af;padding:16px;">Tidak ada pembayaran yang cocok dengan "${esc(term)}".</td></tr>`;
+      document.getElementById('payTotalInfo').textContent = '';
+      return;
+    }
+    q = q.in('invoice_id', invIds);
+  }
 
   const { data, error } = await q;
   if (error) {
@@ -734,21 +926,14 @@ async function submitPayment() {
   document.getElementById('pNote').value = '';
 
   await loadPayments();
-  await loadPaymentInvoices();
 
-  // pertahankan invoice terpilih; bila sudah lunas (keluar dari daftar) form direset
-  const sel = document.getElementById('pInvoice');
-  if (state.selectedInvoice) {
-    sel.value = String(state.selectedInvoice.id);
-    if (!sel.value) {
-      state.selectedInvoice = null;
-      document.getElementById('paymentSummaryCard').style.display = 'none';
-      document.getElementById('pRateBuyWrap').style.display = 'none';
-      document.getElementById('pAmountHint').textContent = '';
-      document.getElementById('pAmountLabel').textContent = 'Jumlah (IDR)';
-    } else {
-      await onInvoiceSelect(state.selectedInvoice.id);
-    }
+  // Pertahankan invoice terpilih: refresh sisa. Bila sudah lunas, kosongkan picker.
+  const keepId = state.selectedInvoice?.id;
+  if (!keepId) return;
+  const res = await onInvoiceSelect(keepId);
+  const sisaBaru = res ? (res.isUsd ? res.sisaUsd : res.sisa) : 0;
+  if (!res || sisaBaru <= 0.005) {
+    resetInvoicePicker('Invoice sudah lunas — ketik untuk memilih invoice lain.');
   }
 }
 
@@ -777,16 +962,49 @@ async function deletePayment(paymentId, journalId) {
   if (error) { toast('Gagal: ' + error.message, true); return; }
   toast('✓ Pembayaran & jurnal dihapus');
   await loadPayments();
-  await loadPaymentInvoices();
-  if (state.selectedInvoice) {
-    document.getElementById('pInvoice').value = String(state.selectedInvoice.id);
+  if (state.selectedInvoice?.id) {
     await onInvoiceSelect(state.selectedInvoice.id);
+  } else {
+    await loadPaymentInvoices();
   }
 }
 
 function bindPaymentTab() {
-  const sel = document.getElementById('pInvoice');
-  sel.addEventListener('change', () => onInvoiceSelect(sel.value));
+  // --- Pencarian invoice (menggantikan <select> berisi ribuan opsi) ---
+  const searchEl = document.getElementById('pInvoiceSearch');
+  const box      = document.getElementById('pInvoiceResults');
+
+  searchEl.addEventListener('input', () => {
+    clearTimeout(pickerTimer);
+    const term = searchEl.value;
+    // Mengetik = melepas pilihan sebelumnya (id lama tidak boleh terbawa).
+    document.getElementById('pInvoice').value = '';
+    if (state.selectedInvoice) {
+      state.selectedInvoice = null;
+      document.getElementById('paymentSummaryCard').style.display = 'none';
+      document.getElementById('pAmount').value = '';
+    }
+    setPickerHint('Mencari...');
+    pickerTimer = setTimeout(() => { loadPaymentInvoices(term, true); }, 250);
+  });
+
+  searchEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { hidePickerList(); return; }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const first = box.querySelector('.combo-item');
+      if (first) first.click();
+    }
+  });
+
+  searchEl.addEventListener('focus', () => {
+    if (box.innerHTML && box.dataset.hasResult === '1') box.style.display = 'block';
+  });
+
+  // Klik di luar picker menutup daftar hasil.
+  document.addEventListener('click', (e) => {
+    if (!box.contains(e.target) && e.target !== searchEl) hidePickerList();
+  });
 
   // Rekening selalu wajib: add_sales_receipt butuh bank_coa_code untuk semua metode,
   // karena setiap penerimaan membuat jurnal Dr Bank / Cr Piutang.

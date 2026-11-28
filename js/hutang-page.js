@@ -179,34 +179,43 @@ async function applyFilters(q) {
 // ============================================================
 function bindTabs() {
   document.querySelectorAll('.tabs button').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.activeTab = btn.dataset.tab;
-      document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
-      document.getElementById('tab-' + state.activeTab).style.display = 'block';
-
-      if (state.activeTab === 'invoice' && state.canViewInvoice) {
-        await loadInvoices();
-      } else if (state.activeTab === 'aging' && state.canViewAging) {
-        await loadAging();
-      } else if (state.activeTab === 'payment' && state.canViewInvoice) {
-        if (!state.paymentsLoaded) {
-          await loadPaymentInvoices();
-          state.paymentsLoaded = true;
-        }
-        await loadPayments();
-      } else if (state.activeTab === 'plan' && state.canViewPlan) {
-        await loadPlans();
-      } else if (state.activeTab === 'clearing' && state.canManage) {
-        wireClearingForm();
-        if (!state.clearingLoaded) {
-          await loadClearingHistory();
-          state.clearingLoaded = true;
-        }
-      }
-    });
+    btn.addEventListener('click', () => { activateTab(btn.dataset.tab); });
   });
+}
+
+// Aktifkan tab secara programatik (dipakai tombol "Bayar Hutang Ini").
+async function activateTab(tabName) {
+  const btn = document.querySelector(`.tabs button[data-tab="${tabName}"]`);
+  if (!btn || btn.style.display === 'none') return false;
+
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.tab-panel').forEach(p => p.style.display = 'none');
+  const panel = document.getElementById('tab-' + tabName);
+  if (!panel) return false;
+  panel.style.display = 'block';
+  state.activeTab = tabName;
+
+  if (tabName === 'invoice' && state.canViewInvoice) {
+    await loadInvoices();
+  } else if (tabName === 'aging' && state.canViewAging) {
+    await loadAging();
+  } else if (tabName === 'payment' && state.canViewInvoice) {
+    if (!state.paymentsLoaded) {
+      await loadPaymentInvoices();
+      state.paymentsLoaded = true;
+    }
+    await loadPayments();
+  } else if (tabName === 'plan' && state.canViewPlan) {
+    await loadPlans();
+  } else if (tabName === 'clearing' && state.canManage) {
+    wireClearingForm();
+    if (!state.clearingLoaded) {
+      await loadClearingHistory();
+      state.clearingLoaded = true;
+    }
+  }
+  return true;
 }
 
 // ============================================================
@@ -363,6 +372,7 @@ async function openDetail(invoiceId) {
   const headerEl = document.getElementById('detailHeader');
   const linesEl = document.getElementById('detailLines');
   modal.style.display = 'flex';
+  document.getElementById('detailPayBtn').style.display = 'none';
   headerEl.innerHTML = '<div style="color:#9ca3af;">Memuat...</div>';
   linesEl.innerHTML = '';
 
@@ -376,6 +386,14 @@ async function openDetail(invoiceId) {
     headerEl.innerHTML = `<div style="color:#dc2626;">Error: ${esc(e1.message)}</div>`;
     return;
   }
+
+  // Tombol "Bayar Hutang Ini": hanya untuk role yang boleh mencatat pembayaran
+  // dan invoice masih bisa dibayar (posted / partial).
+  const payBtn = document.getElementById('detailPayBtn');
+  const statusInv = String(inv.status || '').toLowerCase();
+  const bisaBayar = state.canCreatePayment && (statusInv === 'posted' || statusInv === 'partial');
+  payBtn.style.display = bisaBayar ? 'inline-block' : 'none';
+  payBtn.onclick = bisaBayar ? () => bayarDariDetail(inv) : null;
 
   document.getElementById('detailTitle').textContent = `Invoice ${inv.invoice_no}`;
   headerEl.innerHTML = `
@@ -426,6 +444,28 @@ async function openDetail(invoiceId) {
 
 function closeDetail() {
   document.getElementById('detailModal').style.display = 'none';
+}
+
+// Tombol "Bayar Hutang Ini" pada modal detail invoice:
+// tutup modal -> buka tab Pembayaran -> set currency -> tambah 1 baris alokasi
+// yang invoice-nya sudah terpilih.
+async function bayarDariDetail(inv) {
+  closeDetail();
+  const ok = await activateTab('payment');
+  if (!ok) { toast('Tab Pembayaran tidak tersedia untuk role Anda', true); return; }
+
+  await loadPaymentInvoices();   // segarkan sisa hutang terbaru
+
+  const cur = String(inv.currency || 'IDR').toUpperCase();
+  const curSel = document.getElementById('pCurrency');
+  if (curSel.value !== cur) {
+    curSel.value = cur;
+    curSel.dispatchEvent(new Event('change'));   // toggleFx() -> resetPayAlloc()
+  } else {
+    resetPayAlloc();
+  }
+  addPayAllocRow(inv.id);
+  document.getElementById('paymentFormCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 // ============================================================
@@ -635,7 +675,7 @@ function resetPayAlloc() {
   state.payAllocCount = 0;
 }
 
-function addPayAllocRow() {
+function addPayAllocRow(preselectInvoiceId = null) {
   state.payAllocCount++;
   const currency = document.getElementById('pCurrency').value;
   const tbody = document.getElementById('tbody-pay-alloc');
@@ -655,12 +695,13 @@ function addPayAllocRow() {
   tr.dataset.allocId = state.payAllocCount;
   tr.innerHTML = `
     <td data-label="Invoice">
+      <input type="text" class="pay-alloc-search" autocomplete="off"
+             placeholder="Cari no invoice / vendor..."
+             style="width:100%;padding:6px;border:1px solid #d0d5dd;border-radius:6px;margin-bottom:4px;font-size:12px;">
       <select class="pay-alloc-invoice" required style="width:100%;padding:6px;border:1px solid #d0d5dd;border-radius:6px;">
         <option value="">— pilih invoice —</option>
-        ${candidates.map(i =>
-          `<option value="${i.id}" data-sisa="${i.sisa}">${esc(i.invoice_no)} — ${esc(i.partner?.name || '')} (sisa ${fmt(i.sisa)})</option>`
-        ).join('')}
       </select>
+      <div class="pay-alloc-info" style="font-size:11px;color:#6b7280;margin-top:2px;"></div>
     </td>
     <td data-label="Sisa Hutang" class="num pay-alloc-sisa" style="color:#6b7280;">—</td>
     <td data-label="Jumlah Bayar" class="num">
@@ -673,6 +714,44 @@ function addPayAllocRow() {
     </td>
   `;
   tbody.appendChild(tr);
+
+  // Kandidat invoice bisa ratusan -> sediakan kolom cari per baris.
+  const selEl    = tr.querySelector('.pay-alloc-invoice');
+  const searchEl = tr.querySelector('.pay-alloc-search');
+  const infoEl   = tr.querySelector('.pay-alloc-info');
+  const sisaEl   = tr.querySelector('.pay-alloc-sisa');
+
+  const fillOptions = (list, keepId) => {
+    selEl.innerHTML = '<option value="">— pilih invoice —</option>' +
+      list.map(i =>
+        `<option value="${i.id}" data-sisa="${i.sisa}">${esc(i.invoice_no)} — ${esc(i.partner?.name || '')} (sisa ${fmt(i.sisa)})</option>`
+      ).join('');
+    if (keepId && list.some(i => String(i.id) === String(keepId))) {
+      selEl.value = String(keepId);
+    }
+  };
+
+  const applyAllocFilter = () => {
+    const term = searchEl.value.trim().toLowerCase();
+    const keep = selEl.value;
+    const list = !term ? candidates : candidates.filter(i =>
+      String(i.invoice_no || '').toLowerCase().includes(term) ||
+      String(i.partner?.name || '').toLowerCase().includes(term)
+    );
+    fillOptions(list, keep);
+    if (keep && !list.some(i => String(i.id) === String(keep))) {
+      // invoice terpilih tersaring keluar -> alokasi dianggap batal
+      sisaEl.textContent = '—';
+      tr.querySelector('.pay-alloc-amount').value = '';
+      updatePaymentTotal();
+    }
+    infoEl.textContent = term
+      ? (list.length ? `${list.length} invoice cocok — pilih di daftar.` : 'Tidak ada invoice cocok.')
+      : `${candidates.length} invoice ${currency} belum lunas. Ketik untuk mencari.`;
+  };
+
+  applyAllocFilter();
+  searchEl.addEventListener('input', applyAllocFilter);
 
   tr.querySelector('.pay-alloc-invoice').addEventListener('change', (e) => {
     const opt = e.target.selectedOptions[0];
@@ -694,6 +773,17 @@ function addPayAllocRow() {
     }
     updatePaymentTotal();
   });
+
+  // Dipanggil dari tombol "Bayar Hutang Ini": langsung pilih invoice-nya.
+  if (preselectInvoiceId) {
+    const target = candidates.find(i => String(i.id) === String(preselectInvoiceId));
+    if (!target) {
+      toast('Invoice ini tidak bisa dibayar (bukan posted/partial atau currency berbeda).', true);
+    } else {
+      fillOptions(candidates, target.id);
+      selEl.dispatchEvent(new Event('change'));
+    }
+  }
 
   updatePaymentTotal();
 }
