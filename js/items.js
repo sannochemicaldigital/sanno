@@ -43,7 +43,18 @@ export async function updateItemName(id, name) {
   return data;
 }
 
-export async function createItem({ sku, name, unit = 'pcs', min_stock = 0 }) {
+// v11.57 — form Tambah Item di tab Inventory di lengkapi kemasan (drum) dan
+// nama beli/jual. Semua kolom opsional; bila kosong dikirim NULL.
+//   * packaging_nama      = label kemasan ("Drum", "Jerigen" ...)
+//   * packaging_isi_kg    = isi kemasan dalam kg   (dipakai item satuan kg)
+//   * packaging_isi_ltr   = isi kemasan dalam ltr  (dipakai item satuan ltr)
+//   * nama_beli/nama_jual = nama alternatif pada dokumen pembelian/penjualan
+// Kolom stok & HPP tetap dipaksa 0 (syarat RLS `items_insert` untuk gudang).
+export async function createItem({
+  sku, name, unit = 'pcs', min_stock = 0,
+  nama_beli = null, nama_jual = null,
+  packaging_nama = null, packaging_isi_kg = null, packaging_isi_ltr = null
+}) {
   const { data, error } = await supabase
     .from('items')
     .insert({
@@ -53,10 +64,58 @@ export async function createItem({ sku, name, unit = 'pcs', min_stock = 0 }) {
       min_stock,
       stock_qty: 0,       // WAJIB 0 untuk gudang
       avg_cost: 0,        // WAJIB 0 untuk gudang
-      is_active: true
+      is_active: true,
+      nama_beli: nama_beli || null,
+      nama_jual: nama_jual || null,
+      packaging_nama: packaging_nama || null,
+      packaging_isi_kg: packaging_isi_kg ?? null,
+      packaging_isi_ltr: packaging_isi_ltr ?? null
     })
     .select()
     .single();
   if (error) throw error;
+  return data;
+}
+
+// v11.57 — pemetaan error RPC item agar pesan UI dalam Bahasa Indonesia.
+function mapItemError(error) {
+  const msg = String(error?.message || '');
+  if (error?.code === 'PGRST202' || /could not find the function|does not exist/i.test(msg)) {
+    return new Error('RPC hapus item belum ada di database. Jalankan SQL/SQL-v11.57-hapus-item.sql dulu.');
+  }
+  if (error?.code === '42501' || error?.code === 'PGRST301' || /permission denied|Ditolak:/i.test(msg)) {
+    return new Error('Ditolak database: akun Anda tidak berhak menghapus item (butuh izin "inventory.item.delete" / role superadmin).');
+  }
+  if (error?.code === 'P0001' || /masih punya stok|masih menyimpan HPP|tidak bisa dihapus|tidak ditemukan/i.test(msg)) {
+    return new Error(msg);
+  }
+  return error instanceof Error ? error : new Error(msg || 'Gagal menghapus item');
+}
+
+// v11.57 — daftar tabel yang masih merujuk item (read-only).
+// Dipakai UI untuk memberi pesan jelas sebelum/sesudah percobaan hapus.
+export async function getItemUsage(id) {
+  const { data, error } = await supabase.rpc('item_usage_list', {
+    p_item_id: Number(id)
+  });
+  if (error) throw mapItemError(error);
+  return data || [];
+}
+
+// v11.57 — hapus item yang BELUM DIPAKAI lewat RPC `delete_item`.
+// Kenapa RPC, bukan .delete() langsung:
+//   * `.delete()` hanya dijaga RLS `items_delete_admin` (cek ROLE) dan
+//     langsung gagal dengan error FK mentah ("violates foreign key
+//     constraint ...") bila item masih dirujuk dokumen.
+//   * RPC memeriksa izin `inventory.item.delete`, stok, HPP, dan SELURUH
+//     foreign key ke items(id), lalu mencatat audit 'item.delete'.
+// `hapusRiwayatMutasi` hanya dipakai bila stock_movements satu-satunya
+// penghalang (item salah input) — UI meminta konfirmasi kedua untuk ini.
+export async function deleteItem(id, hapusRiwayatMutasi = false) {
+  const { data, error } = await supabase.rpc('delete_item', {
+    p_item_id: Number(id),
+    p_hapus_riwayat_mutasi: !!hapusRiwayatMutasi
+  });
+  if (error) throw mapItemError(error);
   return data;
 }

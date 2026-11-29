@@ -3,7 +3,9 @@ import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listItems, createItem, deleteItem, getItemUsage } from './items.js';
+// v11.57.1 — pakai query versi supaya browser/edge tidak menyajikan items.js LAMA
+// (gejala: "does not provide an export named 'deleteItem'" = js/items.js belum ter-deploy).
+import { listItems, createItem, deleteItem, getItemUsage } from './items.js?v=11.57.1';
 import { supabase } from './supabase-client.js';
 import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from './units.js';
 import {
@@ -12,7 +14,7 @@ import {
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.57.0';
+const BUILD = 'v11.57.1';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
