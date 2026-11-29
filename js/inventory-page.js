@@ -3,7 +3,7 @@ import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listItems, createItem } from './items.js';
+import { listItems, createItem, deleteItem, getItemUsage } from './items.js';
 import { supabase } from './supabase-client.js';
 import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from './units.js';
 import {
@@ -12,7 +12,7 @@ import {
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.56.0';
+const BUILD = 'v11.57.0';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -62,7 +62,8 @@ const perms = {
   stockAdjust: false, stockAdjustPost: false,
   opnameView: false, opnameCreate: false, opnameApprove: false,
   priceListView: false, priceListManage: false,
-  salesCatalogManage: false
+  salesCatalogManage: false,
+  itemDelete: false            // v11.57 — hapus item (superadmin)
 };
 const invFilter = {
   search: '',
@@ -162,6 +163,7 @@ const scFilter = { search: '', categoryId: '', visible: '' };
   perms.priceListView   = await hasPermission('inventory.price_list.view');
   perms.priceListManage = await hasPermission('inventory.price_list.manage');
   perms.salesCatalogManage = await hasPermission('inventory.sales_catalog.manage');
+  perms.itemDelete   = await hasPermission('inventory.item.delete');
 
   if (!perms.create)  document.getElementById('form-new-item').style.display = 'none';
   if (!perms.stockIn) document.getElementById('form-stock-in').style.display = 'none';
@@ -293,12 +295,12 @@ async function rpcInventory() {
 async function renderInventory() {
   const tbody = document.getElementById('tbody-inventory');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   try {
     inventoryRows = await rpcInventory();
     renderInventoryTable();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
   }
 }
 
@@ -313,7 +315,7 @@ function renderInventoryTable() {
   if (invFilter.onlyLowStock) rows = rows.filter(r => r.is_low_stock);
 
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Tidak ada item cocok</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#9ca3af;">Tidak ada item cocok</td></tr>';
     return;
   }
 
@@ -369,6 +371,8 @@ function renderInventoryTable() {
 
     const stockColor = stock < 0 ? '#b91c1c' : (stock === 0 ? '#6b7280' : '#1a1a1a');
 
+    // v11.57 — id item dari RPC inventory bisa bernama `id` atau `item_id`
+    const itemId = i.id ?? i.item_id;
     return `
       <tr class="row-clickable" data-sku="${esc(i.sku)}" tabindex="0" title="Klik untuk membuka kartu stok & histori mutasi">
         <td data-label="SKU">${esc(i.sku)} <span style="color:#9ca3af;font-size:11px;">›</span></td>
@@ -395,6 +399,15 @@ function renderInventoryTable() {
         </td>
         <td data-label="Min" class="num">${fmt(min)}</td>
         <td data-label="Status">${statusHtml}</td>
+        <td data-label="Aksi">
+          ${perms.itemDelete
+            ? `<button type="button" class="btn-del-item" data-del-item="${itemId ?? ''}" data-del-sku="${esc(i.sku)}" data-no-card="1"
+                       title="Hapus item ini (hanya bila belum dipakai dokumen)"
+                       style="background:#fff;border:1px solid #fca5a5;color:#b91c1c;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer;">
+                 Hapus
+               </button>`
+            : '<span style="color:#9ca3af;">—</span>'}
+        </td>
       </tr>`;
   }).join('');
 }
@@ -893,7 +906,14 @@ function wireItemCard() {
   const tbody = document.getElementById('tbody-inventory');
   if (tbody && !tbody.dataset.cardWired) {
     tbody.dataset.cardWired = '1';
+    // v11.57 — tombol "Hapus" di kolom Aksi: jangan sampai membuka kartu stok
     tbody.addEventListener('click', (e) => {
+      const delBtn = e.target.closest('.btn-del-item');
+      if (delBtn) {
+        e.stopPropagation();
+        onDeleteItem(delBtn.dataset.delItem, delBtn.dataset.delSku, delBtn);
+        return;
+      }
       const tr = e.target.closest('tr[data-sku]');
       if (tr) openItemCard(tr.dataset.sku);
     });
@@ -1007,6 +1027,14 @@ async function renderMovements() {
 }
 
 // ---------- form handlers ----------
+// v11.57 — baca angka opsional dari form: '' / null -> null, selain itu Number
+function optNum(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
 async function onCreateItem(e) {
   e.preventDefault();
   if (!perms.create) { toast('Tidak ada akses buat item', true); return; }
@@ -1017,11 +1045,30 @@ async function onCreateItem(e) {
   try {
     const unitVal = (f.unit.value || '').trim();
     if (!unitVal) throw new Error('Satuan wajib dipilih');
+
+    // v11.57 — kemasan & nama dokumen (opsional)
+    const packNama = (f.packaging_nama?.value || '').trim() || null;
+    const isiKg    = optNum(f.packaging_isi_kg?.value);
+    const isiLtr   = optNum(f.packaging_isi_ltr?.value);
+    if (isiKg != null && isiKg <= 0) throw new Error('Isi kemasan (kg) harus lebih besar dari 0');
+    if (isiLtr != null && isiLtr <= 0) throw new Error('Isi kemasan (ltr) harus lebih besar dari 0');
+    if (unitVal === 'ltr' && isiKg != null && isiLtr == null) {
+      throw new Error('Item satuan ltr: isi kemasan diisi di kolom "Isi Kemasan (ltr)"');
+    }
+    if (unitVal === 'kg' && isiLtr != null && isiKg == null) {
+      throw new Error('Item satuan kg: isi kemasan diisi di kolom "Isi Kemasan (kg)"');
+    }
+
     await createItem({
       sku: f.sku.value.trim(),
       name: f.name.value.trim(),
       unit: unitVal,
-      min_stock: Number(f.min_stock.value) || 0
+      min_stock: Number(f.min_stock.value) || 0,
+      nama_beli: (f.nama_beli?.value || '').trim() || null,
+      nama_jual: (f.nama_jual?.value || '').trim() || null,
+      packaging_nama: packNama,
+      packaging_isi_kg: isiKg,
+      packaging_isi_ltr: isiLtr
     });
     toast('✓ Item baru dibuat (stok 0)');
     f.reset();
@@ -1034,6 +1081,80 @@ async function onCreateItem(e) {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Simpan Item';
+  }
+}
+
+// v11.57 — HAPUS ITEM (superadmin, hanya item yang belum dipakai).
+// Alur sengaja dua lapis supaya tidak ada riwayat yang hilang tanpa sadar:
+//   1. `item_usage_list` -> tampilkan tabel yang masih merujuk item.
+//   2. Bila satu-satunya rujukan adalah `stock_movements`, minta konfirmasi
+//      KEDUA ("hapus juga riwayat mutasi?") lalu kirim
+//      p_hapus_riwayat_mutasi = true.
+//   3. Semua rujukan lain (SO/DO/invoice/price list) = tolak, tampilkan
+//      nama tabel + jumlah baris.
+async function onDeleteItem(itemId, sku, btn) {
+  if (!perms.itemDelete) { toast('Tidak ada akses hapus item', true); return; }
+
+  const row = inventoryRows.find(r => Number(r.id ?? r.item_id) === Number(itemId));
+  const label = row ? `${row.sku} — ${row.name}` : (sku ? `${sku}` : `id ${itemId}`);
+
+  if (btn) { btn.disabled = true; btn.textContent = '...'; }
+  try {
+    // Id dari RPC inventory bisa bernama `id`/`item_id` atau tidak ada sama
+    // sekali -> jatuhkan ke pencarian lewat SKU (listItems).
+    let id = Number(itemId);
+    if (!Number.isFinite(id) || id <= 0) {
+      const all = await listItems();
+      const it = all.find(x => x.sku === sku);
+      if (!it) { toast(`Item ${sku || itemId} tidak ditemukan — muat ulang halaman`, true); return; }
+      id = Number(it.id);
+    }
+
+    let usage = [];
+    try {
+      usage = await getItemUsage(id);
+    } catch (err) {
+      toast('Gagal cek pemakaian item: ' + (err.message || err), true);
+      return;
+    }
+
+    // Nama tabel bisa datang sebagai 'stock_movements' atau
+    // 'public.stock_movements' -> bandingkan dengan endsWith.
+    const isMov = u => String(u.tabel || '').endsWith('stock_movements');
+    const movOnly = usage.length > 0 && usage.every(isMov);
+
+    if (usage.length > 0 && !movOnly) {
+      const rincian = usage.map(u => `${u.tabel} (${fmt(u.jumlah)} baris)`).join(', ');
+      toast(`Tidak bisa dihapus — masih dipakai: ${rincian}`, true);
+      return;
+    }
+
+    if (movOnly) {
+      const n = fmt(usage[0]?.jumlah || 0);
+      const ok = confirm(
+        `Hapus item ${label}?\n\n` +
+        `Item ini tidak dipakai dokumen, tetapi masih punya ${n} riwayat mutasi stok.\n` +
+        `OK = hapus item BESERTA riwayat mutasinya (permanen).\n` +
+        `Batal = jangan hapus apa pun.`
+      );
+      if (!ok) return;
+      const res = await deleteItem(id, true);
+      toast(`✓ Item ${res?.sku || label} dihapus (${fmt(res?.mutasi_dihapus || 0)} mutasi ikut dihapus)`);
+    } else {
+      const ok = confirm(
+        `Hapus item ${label}?\n\n` +
+        `Item ini belum dipakai (stok 0, HPP 0, tanpa dokumen).\nTindakan ini permanen.`
+      );
+      if (!ok) return;
+      const res = await deleteItem(id, false);
+      toast(`✓ Item ${res?.sku || label} dihapus`);
+    }
+
+    await loadAll();
+  } catch (err) {
+    toast('Gagal hapus item: ' + (err.message || err), true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Hapus'; }
   }
 }
 
