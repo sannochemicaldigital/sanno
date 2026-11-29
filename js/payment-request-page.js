@@ -24,7 +24,7 @@ import {
   getExchangeRate
 } from './payment-request.js';
 
-const BUILD = 'v11.54.0';
+const BUILD = 'v11.54.1';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -114,12 +114,18 @@ function statusBadge(status) {
   state.perms.approve = await hasPermission('finance.payment_request.approve');
   state.perms.execute = await hasPermission('finance.payment_request.execute');
 
+  console.log('[payment-request-page] role', role, 'perms', state.perms);
+
   if (!state.perms.view) {
     toast('Anda tidak punya izin melihat payment request.', true);
     return;
   }
 
-  document.getElementById('btnNew').style.display = state.perms.create ? '' : 'none';
+  const btnNew = document.getElementById('btnNew');
+  btnNew.style.display = state.perms.create ? '' : 'none';
+  btnNew.title = state.perms.create
+    ? 'Buat payment request baru'
+    : 'Butuh izin finance.payment_request.create';
 
   wireEvents();
   await loadMaster();
@@ -234,8 +240,12 @@ async function loadList(reset = true) {
     state.offset += rows.length;
     renderList();
   } catch (e) {
+    let msg = errMsg(e);
+    if (/structure of query does not match/i.test(msg)) {
+      msg += ' — jalankan SQL/SQL-v11.54.1-fix-list-payment-requests.sql di Supabase SQL Editor.';
+    }
     document.getElementById('tbodyList').innerHTML =
-      `<tr><td colspan="10" style="text-align:center;color:#dc2626;padding:12px;">${esc(errMsg(e))}</td></tr>`;
+      `<tr><td colspan="10" style="text-align:center;color:#dc2626;padding:12px;">${esc(msg)}</td></tr>`;
     document.getElementById('listInfo').textContent = '';
     document.getElementById('btnMore').style.display = 'none';
   } finally {
@@ -281,9 +291,13 @@ function renderList() {
   }
 
   document.getElementById('btnMore').style.display = state.hasMore ? '' : 'none';
-  document.getElementById('listInfo').textContent = state.rows.length
+
+  const info = state.rows.length
     ? `Menampilkan ${state.rows.length} payment request${state.hasMore ? ' (masih ada lagi)' : ''}.`
     : '';
+  document.getElementById('listInfo').textContent = state.perms.create
+    ? info
+    : (info ? info + ' ' : '') + 'Mode lihat saja — akun ini tidak punya izin membuat payment request.';
 }
 
 // ---------------- form (buat / edit draft) ----------------
@@ -421,6 +435,15 @@ async function openForm(id = null) {
     return;
   }
   state.formId = id ? Number(id) : null;
+
+  // Kalau master data gagal dimuat saat init, coba sekali lagi sebelum form dibuka.
+  if (!state.sources.length || !state.accounts.length || !state.currencies.length) {
+    await loadMaster();
+  }
+  if (!state.sources.length) {
+    toast('Daftar akun kas/bank belum termuat — cek koneksi lalu "Muat ulang".', true);
+    return;
+  }
 
   resetFormHeader();
   document.getElementById('formTitle').textContent = id
