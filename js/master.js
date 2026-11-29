@@ -3,7 +3,8 @@ import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { listAccounts, createAccount, updateAccount } from './accounts.js';
 import { listPartners, createPartner, updatePartner } from './partners.js';
-import { listItems, createItem } from './items.js';
+import { listItems, createItem, updateItemName } from './items.js';
+import { hasPermission } from './permissions.js';
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -38,7 +39,10 @@ function normalizeAccountCode(raw) {
 const state = {
   role: null,
   editingPartnerId: null,
-  editingAccountId: null
+  editingAccountId: null,
+  editingItemId: null,     // v11.55.0 — item yang sedang diedit nama
+  canEditItem: false,      // v11.55.0 — hasil hasPermission('inventory.item.edit')
+  items: []                // v11.55.0 — cache daftar item (untuk form edit)
 };
 
 const canEdit = () =>
@@ -65,6 +69,9 @@ const canEdit = () =>
     });
   });
 
+  // v11.55.0 — hak edit nama item (admin+, key inventory.item.edit dari SQL-v11.28)
+  state.canEditItem = await hasPermission('inventory.item.edit');
+
   await Promise.all([renderAccounts(), renderPartners(), renderItems()]);
 
   document.getElementById('form-account').addEventListener('submit', onSubmitAccount);
@@ -73,6 +80,7 @@ const canEdit = () =>
 
   document.getElementById('partnerCancelBtn').addEventListener('click', cancelEditPartner);
   document.getElementById('accountCancelBtn').addEventListener('click', cancelEditAccount);
+  document.getElementById('itemCancelBtn').addEventListener('click', cancelEditItem);
 
   // Auto-format kode akun saat blur (ketik 11140 -> 1-1140)
   document.getElementById('form-account').code.addEventListener('blur', (e) => {
@@ -280,18 +288,79 @@ async function renderItems() {
   const tb = document.getElementById('tbody-items');
   try {
     const rows = await listItems();
+    state.items = rows;   // v11.55.0 — cache untuk form edit
     tb.innerHTML = rows.map(i => `
-      <tr>
+      <tr data-item-id="${i.id}">
         <td data-label="SKU">${esc(i.sku)}</td>
         <td data-label="Nama">${esc(i.name)}</td>
         <td data-label="Satuan">${esc(i.unit)}</td>
         <td data-label="Stok">${Number(i.stock_qty).toLocaleString('id-ID')}</td>
         <td data-label="Avg Cost">${fmtMoney(i.avg_cost)}</td>
+        <td data-label="Aksi">
+          ${state.canEditItem
+            ? `<button class="btn btn-sm btn-edit-item" data-id="${i.id}" title="Ubah nama item">Edit</button>`
+            : `<span style="color:#9ca3af;">—</span>`}
+        </td>
       </tr>
-    `).join('') || `<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Belum ada item</td></tr>`;
+    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Belum ada item</td></tr>`;
+
+    tb.querySelectorAll('.btn-edit-item').forEach(btn => {
+      btn.addEventListener('click', () => startEditItem(Number(btn.dataset.id)));
+    });
   } catch (err) {
     toast('Gagal memuat item: ' + err.message, true);
   }
+}
+
+// v11.55.0 — EDIT NAMA ITEM (admin+)
+// SKU dikunci (read-only) karena item dirujuk oleh dokumen lewat id + sku.
+// Satuan & min stok dinonaktifkan di sini: perubahan stok/HPP hanya via RPC
+// inventory, bukan dari form master.
+async function startEditItem(id) {
+  try {
+    const it = state.items.find(x => Number(x.id) === id);
+    if (!it) { toast('Item tidak ditemukan', true); return; }
+
+    const f = document.getElementById('form-item');
+    f.sku.value = it.sku || '';
+    f.name.value = it.name || '';
+    f.unit.value = it.unit || 'pcs';
+    f.min_stock.value = Number(it.min_stock) || 0;
+
+    f.sku.disabled = true;
+    f.unit.disabled = true;
+    f.min_stock.disabled = true;
+
+    state.editingItemId = id;
+    document.getElementById('itemFormTitle').textContent = 'Edit Nama Item';
+    document.getElementById('itemSubmitBtn').textContent = 'Simpan Perubahan';
+    document.getElementById('itemCancelBtn').style.display = 'inline-block';
+    document.getElementById('itemEditInfo').style.display = 'block';
+    document.getElementById('itemEditInfo').textContent =
+      `Mode edit: ${it.sku} — hanya NAMA yang bisa diubah (SKU & satuan terkunci).`;
+
+    f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    f.name.focus();
+    f.name.select?.();
+  } catch (err) {
+    toast('Gagal memuat item: ' + (err.message || err), true);
+  }
+}
+
+function cancelEditItem() {
+  state.editingItemId = null;
+  const f = document.getElementById('form-item');
+  f.reset();
+  f.sku.disabled = false;
+  f.unit.disabled = false;
+  f.min_stock.disabled = false;
+  f.unit.value = 'pcs';
+  f.min_stock.value = 0;
+  document.getElementById('itemSubmitBtn').textContent = 'Simpan Item';
+  document.getElementById('itemCancelBtn').style.display = 'none';
+  document.getElementById('itemEditInfo').style.display = 'none';
+  document.getElementById('itemFormTitle').textContent = 'Tambah Item';
+  toast('Edit dibatalkan');
 }
 
 async function onSubmitItem(e) {
@@ -300,17 +369,31 @@ async function onSubmitItem(e) {
   const btn = f.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
-    await createItem({
-      sku: f.sku.value.trim(),
-      name: f.name.value.trim(),
-      unit: f.unit.value.trim() || 'pcs',
-      min_stock: Number(f.min_stock.value) || 0
-    });
+    if (state.editingItemId) {
+      // v11.55.0 — mode edit: hanya nama yang dikirim ke DB
+      await updateItemName(state.editingItemId, f.name.value.trim());
+      toast('Nama item berhasil diperbarui');
+    } else {
+      await createItem({
+        sku: f.sku.value.trim(),
+        name: f.name.value.trim(),
+        unit: f.unit.value.trim() || 'pcs',
+        min_stock: Number(f.min_stock.value) || 0
+      });
+      toast('Item berhasil disimpan');
+    }
+    state.editingItemId = null;
     f.reset();
+    f.sku.disabled = false;
+    f.unit.disabled = false;
+    f.min_stock.disabled = false;
     f.unit.value = 'pcs';
     f.min_stock.value = 0;
+    document.getElementById('itemSubmitBtn').textContent = 'Simpan Item';
+    document.getElementById('itemCancelBtn').style.display = 'none';
+    document.getElementById('itemEditInfo').style.display = 'none';
+    document.getElementById('itemFormTitle').textContent = 'Tambah Item';
     await renderItems();
-    toast('Item berhasil disimpan');
   } catch (err) {
     toast('Gagal simpan item: ' + (err.message || err), true);
   } finally {
