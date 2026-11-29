@@ -2,7 +2,15 @@
 import { requireAuth, logout, getCurrentRole, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listPendingApprovals, approveSO, rejectSO, voidSO, getSOLines } from './approval.js';
+import {
+  listPendingApprovals, approveSO, rejectSO, voidSO, getSOLines,
+  listPendingPaymentRequests, getPRDetail,
+  approvePaymentRequest, rejectPaymentRequest
+} from './approval.js';
+
+const BUILD = 'v11.54.2';
+document.body.dataset.build = BUILD;
+console.log('[approval-page] build', BUILD);
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -16,10 +24,26 @@ function esc(s) {
   }[c]));
 }
 function fmt(n) { return 'Rp ' + Number(n || 0).toLocaleString('id-ID'); }
+function fmtNum(n) { return Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 }); }
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const p = String(iso).slice(0, 10).split('-');
+  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(iso);
+}
+function fmtDateTime(ts) {
+  if (!ts) return '—';
+  try { return new Date(ts).toLocaleString('id-ID'); } catch { return String(ts); }
+}
 
 let currentRole = null;
 let currentMode = 'supervisor_only';
-let perms = { approve: false, reject: false, void: false };
+let perms = { approve: false, reject: false, void: false, prView: false, prApprove: false };
+
+// Tab aktif: 'so' (Sales Order) atau 'pr' (Payment Request)
+let activeTab = 'so';
+let soRows = [];        // baris SO terakhir yang dimuat
+let prRows = [];        // baris Payment Request terakhir yang dimuat
+const prCache = {};     // { prId: { header, lines, summary } }
 
 // Cache lines per SO: { soId: { loading, lines, error } }
 const linesCache = {};
@@ -37,6 +61,14 @@ const linesCache = {};
   perms.approve = await hasPermission('sales.order.approve');
   perms.reject  = await hasPermission('sales.order.reject');
   perms.void    = await hasPermission('sales.order.void');
+  perms.prView = await hasPermission('finance.payment_request.view');
+  perms.prApprove = await hasPermission('finance.payment_request.approve');
+
+  // Tab Payment Request hanya untuk yang punya izin lihat / approve PR.
+  if (!perms.prView && !perms.prApprove) {
+    const tabPr = document.querySelector('#approvalTabs button[data-tab="pr"]');
+    if (tabPr) tabPr.style.display = 'none';
+  }
 
   currentMode = await getSetting('so_approval_mode') || 'supervisor_only';
   document.getElementById('approvalModeInfo').innerHTML =
@@ -44,8 +76,52 @@ const linesCache = {};
       ? '<b>Mode:</b> Supervisor saja — cukup 1 supervisor approve.'
       : '<b>Mode:</b> Finance + Supervisor (paralel) — kedua role harus approve.';
 
-  await renderList();
+  wireTabs();
+  showTab('so');
+  await refreshAll();
 })();
+
+// ============================================================
+// TAB: Sales Order / Payment Request
+// ============================================================
+function wireTabs() {
+  document.querySelectorAll('#approvalTabs button[data-tab]').forEach(btn => {
+    btn.addEventListener('click', () => showTab(btn.dataset.tab));
+  });
+}
+
+function showTab(tab) {
+  activeTab = tab === 'pr' ? 'pr' : 'so';
+  document.querySelectorAll('#approvalTabs button[data-tab]').forEach(b => {
+    b.classList.toggle('active', b.dataset.tab === activeTab);
+  });
+  document.getElementById('approvalList').style.display = activeTab === 'so' ? '' : 'none';
+  document.getElementById('prApprovalList').style.display = activeTab === 'pr' ? '' : 'none';
+  document.getElementById('approvalModeInfo').style.display = activeTab === 'so' ? '' : 'none';
+}
+
+function setTabBadge(id, n) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = String(n || 0);
+  el.style.display = (n || 0) > 0 ? '' : 'none';
+}
+
+function updateTabBadges() {
+  setTabBadge('badgeSo', soRows.filter(s => s.status === 'pending_approval').length);
+  setTabBadge('badgePr', prRows.length);
+}
+
+// Muat ulang SO + PR, segarkan badge tab & badge menu nav.
+async function refreshAll() {
+  await Promise.all([renderList(), loadPRList()]);
+  updateTabBadges();
+  try {
+    await renderNav(document.getElementById('mainNav'), 'approval');
+  } catch (e) {
+    // badge nav hanya pelengkap; kegagalan di sini tidak boleh memblokir halaman
+  }
+}
 
 // ============================================================
 // RENDER LIST
@@ -58,6 +134,7 @@ async function renderList() {
     const filtered = list.filter(so =>
       so.status === 'pending_approval' || so.status === 'approved'
     );
+    soRows = filtered;
 
     if (!filtered.length) {
       wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Tidak ada SO yang perlu diproses.</div>';
@@ -138,6 +215,7 @@ async function renderList() {
       btn.addEventListener('click', () => toggleDetail(Number(btn.dataset.detail), btn));
     });
   } catch (err) {
+    soRows = [];
     wrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">${esc(err.message)}</div>`;
   }
 }
@@ -274,7 +352,7 @@ async function onApprove(soId) {
     }
     // Invalidate cache & reload
     delete linesCache[soId];
-    await renderList();
+    await refreshAll();
   } catch (err) {
     toast('Gagal approve: ' + (err.message || err), true);
   }
@@ -288,7 +366,7 @@ async function onReject(soId) {
     await rejectSO(soId, reason);
     toast('✓ SO ditolak');
     delete linesCache[soId];
-    await renderList();
+    await refreshAll();
   } catch (err) {
     toast('Gagal reject: ' + (err.message || err), true);
   }
@@ -302,8 +380,211 @@ async function onVoid(soId) {
     await voidSO(soId, reason);
     toast('✓ SO divoid');
     delete linesCache[soId];
-    await renderList();
+    await refreshAll();
   } catch (err) {
     toast('Gagal void: ' + (err.message || err), true);
+  }
+}
+
+// ============================================================
+// TAB PAYMENT REQUEST — daftar PR submitted + approve/reject
+// ============================================================
+async function loadPRList() {
+  const wrap = document.getElementById('prApprovalList');
+  if (!wrap) return;
+  if (!perms.prView) {
+    prRows = [];
+    wrap.innerHTML = '<div style="color:#6b7280;font-size:13px;">Anda tidak punya izin melihat payment request (finance.payment_request.view).</div>';
+    return;
+  }
+  wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Memuat...</div>';
+  try {
+    prRows = await listPendingPaymentRequests();
+    renderPRList();
+  } catch (err) {
+    prRows = [];
+    wrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">
+      Gagal memuat payment request: ${esc(err.message || err)}<br>
+      <span style="font-size:12px;color:#6b7280;">Pastikan SQL/SQL-v11.54.1-fix-list-payment-requests.sql
+      &amp; SQL/SQL-v11.54.2-pr-admin-approval.sql sudah dieksekusi di Supabase.</span>
+    </div>`;
+  }
+}
+
+function renderPRList() {
+  const wrap = document.getElementById('prApprovalList');
+  if (!wrap) return;
+
+  if (!prRows.length) {
+    wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Tidak ada payment request yang perlu di-approve.</div>';
+    return;
+  }
+
+  wrap.innerHTML = prRows.map(pr => {
+    const sumber = [pr.source_account_code, pr.source_account_name].filter(Boolean).join(' — ');
+    const actions = [
+      `<button class="btn btn-secondary" style="padding:6px 12px;font-size:12px;" data-pr-detail="${pr.request_id}">📋 Lihat detail</button>`
+    ];
+    if (perms.prApprove) {
+      actions.push(`<button class="btn btn-primary" style="padding:6px 12px;font-size:12px;" data-pr-approve="${pr.request_id}">Setujui</button>`);
+      actions.push(`<button class="btn btn-danger" style="padding:6px 12px;font-size:12px;" data-pr-reject="${pr.request_id}">Tolak</button>`);
+    }
+
+    return `
+      <div class="journal-list-item" data-pr-id="${pr.request_id}">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <b>${esc(pr.pr_no)}</b>
+            <span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase;margin-left:4px;">menunggu approve</span><br>
+            <span style="font-size:13px;">${esc(pr.payee || '—')} · ${esc(pr.category || 'tanpa kategori')}</span><br>
+            <span style="font-size:12px;color:#6b7280;">Sumber dana: ${esc(sumber || '—')}</span>
+          </div>
+          <div style="text-align:right;font-size:13px;">
+            <div style="font-weight:600;">${fmt(pr.total_amount)}</div>
+            <div style="color:#6b7280;font-size:12px;">Tanggal ${fmtDate(pr.pr_date)}</div>
+            ${pr.needed_date ? `<div style="color:#6b7280;font-size:12px;">Butuh ${fmtDate(pr.needed_date)}</div>` : ''}
+            <div style="color:#6b7280;font-size:12px;">${Number(pr.line_count || 0)} baris</div>
+          </div>
+        </div>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${actions.join('')}
+          ${perms.prApprove ? '' : '<span style="font-size:12px;color:#6b7280;">Mode lihat saja — butuh izin finance.payment_request.approve untuk menyetujui.</span>'}
+        </div>
+        <div class="pr-detail-panel" data-pr-panel="${pr.request_id}" style="display:none;margin-top:10px;"></div>
+      </div>`;
+  }).join('');
+
+  wrap.querySelectorAll('[data-pr-approve]').forEach(btn => {
+    btn.addEventListener('click', () => onApprovePR(Number(btn.dataset.prApprove)));
+  });
+  wrap.querySelectorAll('[data-pr-reject]').forEach(btn => {
+    btn.addEventListener('click', () => onRejectPR(Number(btn.dataset.prReject)));
+  });
+  wrap.querySelectorAll('[data-pr-detail]').forEach(btn => {
+    btn.addEventListener('click', () => togglePRDetail(Number(btn.dataset.prDetail), btn));
+  });
+}
+
+// ============================================================
+// DETAIL PAYMENT REQUEST — header + rincian akun
+// ============================================================
+async function togglePRDetail(prId, btn) {
+  const panel = document.querySelector(`[data-pr-panel="${prId}"]`);
+  if (!panel) return;
+
+  if (panel.style.display !== 'none') {
+    panel.style.display = 'none';
+    btn.textContent = '📋 Lihat detail';
+    return;
+  }
+
+  panel.style.display = 'block';
+  btn.textContent = '▼ Tutup detail';
+
+  if (prCache[prId]) {
+    renderPRDetailPanel(panel, prCache[prId]);
+    return;
+  }
+
+  panel.innerHTML = '<div style="color:#9ca3af;font-size:12px;padding:6px 0;">Memuat detail...</div>';
+
+  try {
+    const res = await getPRDetail(prId);
+    prCache[prId] = res;
+    renderPRDetailPanel(panel, res);
+  } catch (err) {
+    panel.innerHTML = `<div style="color:#b91c1c;font-size:12px;">Gagal load detail: ${esc(err.message || err)}</div>`;
+  }
+}
+
+function renderPRDetailPanel(panel, res) {
+  const h = res?.header || {};
+  const lines = res?.lines || [];
+
+  const meta = `
+    <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-bottom:8px;font-size:12px;color:#374151;">
+      <div><b>Sumber dana:</b> ${esc(h.source_account_code || '—')} — ${esc(h.source_account_name || '')}
+        · saldo buku Rp ${esc(fmtNum(h.source_balance))}</div>
+      <div><b>Penerima:</b> ${esc(h.payee || '—')} · <b>Kategori:</b> ${esc(h.category || '—')}</div>
+      ${h.notes ? `<div><b>Keterangan:</b> ${esc(h.notes)}</div>` : ''}
+      <div><b>Diajukan:</b> ${esc(h.created_by_name || '—')}
+        ${h.submitted_at ? ' · ' + esc(fmtDateTime(h.submitted_at)) : ''}</div>
+    </div>`;
+
+  if (!lines.length) {
+    panel.innerHTML = meta + '<div style="color:#9ca3af;font-size:12px;">Tidak ada baris rincian.</div>';
+    return;
+  }
+
+  const rows = lines.map((l, i) => `
+    <tr>
+      <td style="padding:6px 4px;font-size:12px;text-align:right;color:#6b7280;">${i + 1}</td>
+      <td style="padding:6px 4px;font-size:12px;white-space:nowrap;">
+        <b>${esc(l.account_code || '')}</b> ${esc(l.account_name || '')}
+      </td>
+      <td style="padding:6px 4px;font-size:12px;">${esc(l.description || '')}
+        ${l.partner_name ? `<div style="font-size:11px;color:#6b7280;">${esc(l.partner_name)}</div>` : ''}
+      </td>
+      <td style="padding:6px 4px;font-size:12px;text-align:center;">${esc(l.currency_code || 'IDR')}</td>
+      <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.exchange_rate))}</td>
+      <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.amount))}</td>
+      <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.amount_idr))}</td>
+    </tr>`).join('');
+
+  const totalIdr = lines.reduce((s, l) => s + Number(l.amount_idr || 0), 0);
+
+  panel.innerHTML = `
+    ${meta}
+    <div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;">
+        <thead>
+          <tr style="background:#f3f4f6;">
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">#</th>
+            <th style="padding:6px 4px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Akun Debit</th>
+            <th style="padding:6px 4px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Keterangan</th>
+            <th style="padding:6px 4px;text-align:center;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Valas</th>
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Kurs</th>
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Jumlah</th>
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Rupiah</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+        <tfoot>
+          <tr style="background:#f9fafb;">
+            <td colspan="6" style="padding:8px 4px;font-size:12px;font-weight:600;text-align:right;">Total</td>
+            <td style="padding:8px 4px;font-size:13px;font-weight:700;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(totalIdr))}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>`;
+}
+
+// ============================================================
+// APPROVE / REJECT PAYMENT REQUEST
+// ============================================================
+async function onApprovePR(prId) {
+  if (!perms.prApprove) { toast('Tidak ada akses approve payment request', true); return; }
+  if (!confirm('Setujui payment request ini? Setelah disetujui, finance dapat mengeksekusi pembayaran.')) return;
+  try {
+    await approvePaymentRequest(prId);
+    toast('✓ Payment request disetujui — siap dieksekusi finance');
+    delete prCache[prId];
+    await refreshAll();
+  } catch (err) {
+    toast('Gagal menyetujui: ' + (err.message || err), true);
+  }
+}
+
+async function onRejectPR(prId) {
+  if (!perms.prApprove) { toast('Tidak ada akses menolak payment request', true); return; }
+  const reason = prompt('Alasan menolak payment request:');
+  if (!reason) return;
+  try {
+    await rejectPaymentRequest(prId, reason);
+    toast('✓ Payment request ditolak — dikembalikan ke draft');
+    delete prCache[prId];
+    await refreshAll();
+  } catch (err) {
+    toast('Gagal menolak: ' + (err.message || err), true);
   }
 }

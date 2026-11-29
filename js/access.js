@@ -106,7 +106,23 @@ export async function renderNav(navEl, activePage = null) {
     if (pageOk && permOk) allowed.push(m);
   }
 
-  navEl.innerHTML = allowed.map(m =>
-    `<a href="${m.href}" class="${m.page === activePage ? 'active' : ''}">${m.label}</a>`
-  ).join('');
+  // Badge notifikasi Approval = jumlah SO pending + PR submitted.
+  // Sumber RPC get_approval_badges() (SQL/SQL-v11.54.2-pr-admin-approval.sql).
+  // Bila RPC belum ada / error → badge tidak ditampilkan, menu tetap normal.
+  let approvalBadge = 0;
+  if (allowed.some(m => m.page === 'approval')) {
+    try {
+      const { data, error } = await supabase.rpc('get_approval_badges');
+      if (!error && data) approvalBadge = Number(data.total || 0) || 0;
+    } catch (e) {
+      approvalBadge = 0;
+    }
+  }
+
+  navEl.innerHTML = allowed.map(m => {
+    const badge = (m.page === 'approval' && approvalBadge > 0)
+      ? ` <span class="nav-badge">${approvalBadge}</span>`
+      : '';
+    return `<a href="${m.href}" class="${m.page === activePage ? 'active' : ''}">${m.label}${badge}</a>`;
+  }).join('');
 }
