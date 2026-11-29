@@ -24,7 +24,7 @@ import {
   getExchangeRate
 } from './payment-request.js';
 
-const BUILD = 'v11.54.5';
+const BUILD = 'v11.54.6';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -351,6 +351,15 @@ function addLineRow(line = {}) {
 function wireLineRow(tr) {
   const cur  = tr.querySelector('.line-cur');
   const rate = tr.querySelector('.line-rate');
+  const acc  = tr.querySelector('.line-account');
+
+  // Kolom Akun hanya 110px (CSS #tblFormLines), jadi teks opsi terpotong.
+  // Tooltip menampilkan kode + nama akun lengkap saat kursor diarahkan.
+  const syncAccTitle = () => {
+    acc.title = acc.options[acc.selectedIndex]?.text || '';
+  };
+  syncAccTitle();
+  acc.addEventListener('change', syncAccTitle);
 
   const syncRateState = () => {
     if (cur.value === 'IDR') {
