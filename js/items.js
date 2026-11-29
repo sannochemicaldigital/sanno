@@ -8,26 +8,38 @@ export async function listItems() {
   return data;
 }
 
-// v11.55.0 — Edit NAMA item (admin+).
-// Kenapa hanya `name` yang dikirim:
-//   * `sku` = kunci referensi dokumen (SO/DO/cetakan) -> TIDAK boleh diubah
-//     dari UI, kalau berubah semua referensi manual & cetakan jadi salah.
-//   * `unit`, `stock_qty`, `avg_cost` bukan wewenang form master
-//     (stok & HPP hanya lewat RPC stok/opname).
-// RLS `items_update_admin` (SQL/SQL-04.sql:38-41) tetap menjaga: role selain
-// admin/superadmin akan ditolak DB walaupun tombolnya dipaksa tampil.
+// v11.55.1 — Edit NAMA item (admin+) lewat RPC `set_item_name`.
+// Kenapa TIDAK memakai .update() langsung (itu penyebab error 403):
+//   * `.update()` langsung dijaga RLS `items_update_admin` (SQL/SQL-04.sql:38-41)
+//     yang memeriksa ROLE, sedangkan tombol Edit ditentukan PERMISSION
+//     `inventory.item.edit` -> akun non-admin/superadmin yang tetap punya
+//     permission tsb ditolak DB: PATCH /rest/v1/items?id=eq.112 -> 403.
+//   * RPC `public.set_item_name` (SQL/SQL-v11.55.1) SECURITY DEFINER: memeriksa
+//     has_permission('inventory.item.edit'), hanya menulis kolom `name`, dan
+//     mencatat audit_logs 'item.rename'.
+//   * `sku`, `unit`, `min_stock`, `stock_qty`, `avg_cost` TIDAK pernah dikirim
+//     dari form ini (SKU = referensi dokumen & cetakan, stok/HPP = wewenang RPC).
 export async function updateItemName(id, name) {
   const clean = String(name ?? '').trim();
   if (!clean) throw new Error('Nama item wajib diisi');
   if (clean.length > 150) throw new Error('Nama item maksimal 150 karakter');
 
-  const { data, error } = await supabase
-    .from('items')
-    .update({ name: clean })
-    .eq('id', id)
-    .select()
-    .single();
-  if (error) throw error;
+  const { data, error } = await supabase.rpc('set_item_name', {
+    p_item_id: Number(id),
+    p_name: clean
+  });
+
+  if (error) {
+    const msg = String(error.message || '');
+    if (error.code === 'PGRST202' || /could not find the function|does not exist/i.test(msg)) {
+      throw new Error('RPC set_item_name belum ada di database. Jalankan SQL/SQL-v11.55.1-edit-nama-item-rpc.sql dulu.');
+    }
+    if (error.code === '42501' || error.code === 'PGRST301' || /permission denied|Ditolak:/i.test(msg)) {
+      throw new Error('Ditolak database: akun Anda tidak berhak mengubah nama item (butuh izin "inventory.item.edit" / role admin+).');
+    }
+    throw error;
+  }
+
   return data;
 }
 

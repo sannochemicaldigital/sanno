@@ -6,6 +6,10 @@ import { listPartners, createPartner, updatePartner } from './partners.js';
 import { listItems, createItem, updateItemName } from './items.js';
 import { hasPermission } from './permissions.js';
 
+// v11.55.1 — penanda build untuk mendeteksi cache browser basi setelah deploy.
+document.body.dataset.build = '11.55.1';
+console.log('[master] build v11.55.1');
+
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -370,7 +374,7 @@ async function onSubmitItem(e) {
   btn.disabled = true;
   try {
     if (state.editingItemId) {
-      // v11.55.0 — mode edit: hanya nama yang dikirim ke DB
+      // v11.55.1 — mode edit: hanya nama yang dikirim, lewat RPC set_item_name
       await updateItemName(state.editingItemId, f.name.value.trim());
       toast('Nama item berhasil diperbarui');
     } else {
