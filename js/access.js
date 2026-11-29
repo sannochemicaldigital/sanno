@@ -94,6 +94,7 @@ export async function renderNav(navEl, activePage = null) {
     { page: 'journal',     href: './journal.html',     label: 'Jurnal',       perm: 'finance.journal.view' },
     { page: 'rekonsiliasi-bank', href: './rekonsiliasi-bank.html', label: 'Rekonsiliasi Bank', perm: 'finance.bank.view' },
     { page: 'cash-opname', href: './cash-opname.html', label: 'Opname Kas & Bank', perm: 'finance.cash_opname.view' },
+    { page: 'payment-request', href: './payment-request.html', label: 'Payment Request', perm: 'finance.payment_request.view' },
     { page: 'reports',     href: './reports.html',     label: 'Laporan',      perm: 'reports.view' },
     { page: 'settings',    href: './settings.html',    label: 'Pengaturan',   perm: 'admin.settings.view' }
   ];

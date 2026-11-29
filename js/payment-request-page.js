@@ -1,0 +1,857 @@
+// js/payment-request-page.js
+// Page logic: Payment Request (SQL-v11.54).
+// Setiap kali file ini diubah: naikkan BUILD di bawah + query string
+// di payment-request.html (mis. ?v=11.54.1) supaya browser tidak pakai cache lama.
+import { requireAuth, logout } from './auth.js';
+import { renderNav, requirePageAccess } from './access.js';
+import { hasPermission } from './permissions.js';
+import {
+  listPaymentRequests,
+  getPaymentRequest,
+  createPaymentRequest,
+  savePaymentRequest,
+  submitPaymentRequest,
+  approvePaymentRequest,
+  rejectPaymentRequest,
+  cancelPaymentRequest,
+  deletePaymentRequest,
+  previewPaymentRequest,
+  executePaymentRequest,
+  unpostPaymentRequest,
+  listSourceAccounts,
+  listLineAccounts,
+  listCurrencies,
+  getExchangeRate
+} from './payment-request.js';
+
+const BUILD = 'v11.54.0';
+document.body.dataset.build = BUILD;
+console.log('[payment-request-page] build', BUILD);
+
+const PAGE_SIZE = 100;
+
+const state = {
+  perms: { view: false, create: false, approve: false, execute: false },
+  sources: [],
+  accounts: [],
+  currencies: [],
+  rows: [],
+  offset: 0,
+  hasMore: false,
+  currentId: null,
+  detail: null,
+  preview: null,
+  formId: null,
+  saving: false
+};
+
+// ---------------- helper tampilan (pola sama dengan cash-opname-page) ----------------
+function toast(msg, isError = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isError ? ' error' : '');
+  setTimeout(() => el.className = 'toast', 3600);
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+function fmt(n) {
+  return Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
+}
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const p = String(iso).slice(0, 10).split('-');
+  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(iso);
+}
+function fmtDateTime(ts) {
+  if (!ts) return '—';
+  try { return new Date(ts).toLocaleString('id-ID'); } catch { return esc(ts); }
+}
+function todayISO() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+// angka untuk atribut value input type=number (titik desimal)
+function numInput(v) {
+  if (v === null || v === undefined || v === '') return '';
+  const n = Number(v);
+  return Number.isFinite(n) ? String(n) : '';
+}
+function errMsg(e) {
+  const raw = (e && (e.message || e.details || e.hint)) ? (e.message || e.details || e.hint) : String(e || '');
+  let m = String(raw || '').trim();
+  m = m.replace(/^(ERROR|error|Error)\s*:\s*/, '');
+  return m || 'Terjadi kesalahan';
+}
+function statusBadge(status) {
+  const map = {
+    draft:     { bg:'#e5e7eb', fg:'#374151', label:'Draft' },
+    submitted: { bg:'#fef3c7', fg:'#92400e', label:'Submitted' },
+    approved:  { bg:'#dbeafe', fg:'#1e40af', label:'Approved' },
+    executed:  { bg:'#d1fae5', fg:'#065f46', label:'Executed' },
+    cancelled: { bg:'#fee2e2', fg:'#991b1b', label:'Cancelled' }
+  };
+  const s = map[status] || { bg:'#e5e7eb', fg:'#374151', label: status || '—' };
+  return `<span style="background:${s.bg};color:${s.fg};padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">${esc(s.label)}</span>`;
+}
+
+// ---------------- init ----------------
+(async function init() {
+  const user = await requireAuth();
+  if (!user) return;
+
+  const role = await requirePageAccess('payment-request');
+  if (!role) return;
+
+  document.getElementById('logoutBtn').addEventListener('click', logout);
+  await renderNav(document.getElementById('mainNav'), 'payment-request');
+
+  state.perms.view    = await hasPermission('finance.payment_request.view');
+  state.perms.create  = await hasPermission('finance.payment_request.create');
+  state.perms.approve = await hasPermission('finance.payment_request.approve');
+  state.perms.execute = await hasPermission('finance.payment_request.execute');
+
+  if (!state.perms.view) {
+    toast('Anda tidak punya izin melihat payment request.', true);
+    return;
+  }
+
+  document.getElementById('btnNew').style.display = state.perms.create ? '' : 'none';
+
+  wireEvents();
+  await loadMaster();
+  await loadList(true);
+
+  const qid = new URLSearchParams(location.search).get('id');
+  if (qid && Number(qid) > 0) openDetail(Number(qid));
+  const editId = new URLSearchParams(location.search).get('edit');
+  if (editId && Number(editId) > 0) openForm(Number(editId));
+})();
+
+function wireEvents() {
+  const byId = (id) => document.getElementById(id);
+
+  byId('btnNew').addEventListener('click', () => openForm(null));
+  byId('btnCancelForm').addEventListener('click', () => {
+    byId('formCard').style.display = 'none';
+    state.formId = null;
+  });
+  byId('prForm').addEventListener('submit', onSave);
+  byId('btnAddLine').addEventListener('click', () => addLineRow());
+
+  byId('btnReload').addEventListener('click', () => loadList(true));
+  byId('btnReloadTop').addEventListener('click', () => loadList(true));
+  byId('btnMore').addEventListener('click', () => loadList(false));
+  byId('histStatus').addEventListener('change', () => loadList(true));
+  byId('histQ').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadList(true); });
+
+  byId('fSourceAccount').addEventListener('change', updateSourceHint);
+  byId('fSourceCurrency').addEventListener('change', () => {
+    const idr = byId('fSourceCurrency').value === 'IDR';
+    byId('fSourceRate').value = idr ? '1' : byId('fSourceRate').value;
+    byId('fSourceRate').disabled = idr;
+  });
+
+  byId('btnCancelPreview').addEventListener('click', () => {
+    state.preview = null;
+    byId('previewCard').style.display = 'none';
+  });
+  byId('btnConfirmExecute').addEventListener('click', onExecuteConfirm);
+}
+
+// ---------------- master data ----------------
+async function loadMaster() {
+  try {
+    const [src, acc, cur] = await Promise.all([
+      listSourceAccounts(),
+      listLineAccounts(),
+      listCurrencies()
+    ]);
+    state.sources = src;
+    state.accounts = acc;
+    state.currencies = cur;
+  } catch (e) {
+    toast('Gagal memuat master data: ' + errMsg(e), true);
+    return;
+  }
+
+  const selSrc = document.getElementById('fSourceAccount');
+  selSrc.innerHTML = '<option value="">— pilih akun kas/bank —</option>'
+    + state.sources.map(a => `<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('');
+
+  const selCur = document.getElementById('fSourceCurrency');
+  selCur.innerHTML = state.currencies.map(c =>
+    `<option value="${esc(c.code)}"${c.code === 'IDR' ? ' selected' : ''}>${esc(c.code)}</option>`
+  ).join('') || '<option value="IDR" selected>IDR</option>';
+
+  document.getElementById('fSourceRate').disabled = true;
+}
+
+function accountOptions(selected) {
+  return '<option value="">— pilih akun —</option>' + state.accounts.map(a =>
+    `<option value="${esc(a.code)}"${a.code === selected ? ' selected' : ''}>${esc(a.code)} — ${esc(a.name)}</option>`
+  ).join('');
+}
+
+function currencyOptions(selected) {
+  const cur = selected || 'IDR';
+  return state.currencies.map(c =>
+    `<option value="${esc(c.code)}"${c.code === cur ? ' selected' : ''}>${esc(c.code)}</option>`
+  ).join('') || `<option value="IDR">IDR</option>`;
+}
+
+function updateSourceHint() {
+  const code = document.getElementById('fSourceAccount').value;
+  const box = document.getElementById('fSourceBalance');
+  if (!code) { box.textContent = ''; return; }
+  const a = state.sources.find(x => x.code === code);
+  if (!a) { box.textContent = ''; return; }
+  box.innerHTML = `Saldo buku: <b>Rp ${esc(fmt(a.balance))}</b>`
+    + (a.balance < 0 ? ' <span style="color:#991b1b;">(minus)</span>' : '');
+}
+
+// ---------------- daftar ----------------
+async function loadList(reset = true) {
+  if (reset) { state.offset = 0; state.rows = []; }
+  const btnMore = document.getElementById('btnMore');
+  btnMore.disabled = true;
+  try {
+    const rows = await listPaymentRequests({
+      from: document.getElementById('histFrom').value || null,
+      to: document.getElementById('histTo').value || null,
+      status: document.getElementById('histStatus').value || null,
+      q: document.getElementById('histQ').value.trim() || null,
+      limit: PAGE_SIZE,
+      offset: state.offset
+    });
+    const seen = new Set(state.rows.map(r => Number(r.request_id)));
+    const add = rows.filter(r => !seen.has(Number(r.request_id)));
+    state.rows = reset ? rows : state.rows.concat(add);
+    state.hasMore = rows.length === PAGE_SIZE;
+    state.offset += rows.length;
+    renderList();
+  } catch (e) {
+    document.getElementById('tbodyList').innerHTML =
+      `<tr><td colspan="10" style="text-align:center;color:#dc2626;padding:12px;">${esc(errMsg(e))}</td></tr>`;
+    document.getElementById('listInfo').textContent = '';
+    document.getElementById('btnMore').style.display = 'none';
+  } finally {
+    btnMore.disabled = false;
+  }
+}
+
+function renderList() {
+  const tb = document.getElementById('tbodyList');
+  if (!state.rows.length) {
+    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#6b7280;padding:16px;">Belum ada payment request pada filter ini.</td></tr>';
+  } else {
+    tb.innerHTML = state.rows.map(r => {
+      const active = Number(r.request_id) === Number(state.currentId);
+      return `<tr data-id="${r.request_id}" style="cursor:pointer;${active ? 'background:#eff6ff;' : ''}">
+        <td data-label="No. PR"><b>${esc(r.pr_no)}</b></td>
+        <td data-label="Tanggal">${fmtDate(r.pr_date)}</td>
+        <td data-label="Dibutuhkan">${r.needed_date ? fmtDate(r.needed_date) : '—'}</td>
+        <td data-label="Status">${statusBadge(r.status)}</td>
+        <td data-label="Penerima">${esc(r.payee || '—')}</td>
+        <td data-label="Kategori">${esc(r.category || '—')}</td>
+        <td data-label="Sumber Dana">${r.source_account_code
+          ? `${esc(r.source_account_code)} ${esc(r.source_account_name || '')}` : '—'}</td>
+        <td class="num" data-label="Total (Rp)" style="font-weight:600;">${fmt(r.total_amount)}</td>
+        <td data-label="Jurnal">${r.journal_no ? esc(r.journal_no) : '—'}
+          ${r.reversal_journal_id ? '<br><span style="font-size:11px;color:#991b1b;">reversal</span>' : ''}</td>
+        <td data-label="Aksi">
+          <button type="button" class="btn btn-secondary" data-open="${r.request_id}"
+                  style="padding:4px 10px;font-size:12px;">Buka</button>
+        </td>
+      </tr>`;
+    }).join('');
+
+    tb.querySelectorAll('tr[data-id]').forEach(tr => {
+      tr.addEventListener('click', (ev) => {
+        if (ev.target.closest('button[data-open]')) return;
+        openDetail(Number(tr.dataset.id));
+      });
+    });
+    tb.querySelectorAll('button[data-open]').forEach(b => {
+      b.addEventListener('click', () => openDetail(Number(b.dataset.open)));
+    });
+  }
+
+  document.getElementById('btnMore').style.display = state.hasMore ? '' : 'none';
+  document.getElementById('listInfo').textContent = state.rows.length
+    ? `Menampilkan ${state.rows.length} payment request${state.hasMore ? ' (masih ada lagi)' : ''}.`
+    : '';
+}
+
+// ---------------- form (buat / edit draft) ----------------
+function addLineRow(line = {}) {
+  const tb = document.getElementById('tbodyFormLines');
+  const tr = document.createElement('tr');
+  tr.innerHTML = `
+    <td class="line-no"></td>
+    <td><select class="line-account">${accountOptions(line.account_code)}</select></td>
+    <td><input class="line-desc" maxlength="200" value="${esc(line.description || '')}"
+               placeholder="mis. bayar listrik"></td>
+    <td><select class="line-cur">${currencyOptions(line.currency_code)}</select></td>
+    <td class="num"><input class="line-rate" type="number" step="0.000001" min="0.000001"
+               value="${numInput(line.exchange_rate ?? 1)}"></td>
+    <td class="num"><input class="line-amount" type="number" step="0.01" min="0"
+               value="${numInput(line.amount)}"></td>
+    <td class="num line-idr">0</td>
+    <td><button type="button" class="btn btn-secondary line-del"
+                style="padding:4px 8px;font-size:12px;">&times;</button></td>`;
+  tb.appendChild(tr);
+  wireLineRow(tr);
+  renumberFormLines();
+  recalcForm();
+  return tr;
+}
+
+function wireLineRow(tr) {
+  const cur  = tr.querySelector('.line-cur');
+  const rate = tr.querySelector('.line-rate');
+
+  const syncRateState = () => {
+    if (cur.value === 'IDR') {
+      rate.value = '1';
+      rate.disabled = true;
+    } else {
+      rate.disabled = false;
+    }
+  };
+  syncRateState();
+
+  cur.addEventListener('change', async () => {
+    syncRateState();
+    if (cur.value !== 'IDR' && (!rate.value || Number(rate.value) <= 1)) {
+      const prDate = document.getElementById('fPrDate').value || null;
+      try {
+        const r = await getExchangeRate(cur.value, prDate);
+        if (r) rate.value = numInput(r);
+      } catch { /* biarkan user mengisi kurs manual */ }
+    }
+    recalcForm();
+  });
+
+  rate.addEventListener('input', recalcForm);
+  tr.querySelector('.line-amount').addEventListener('input', recalcForm);
+  tr.querySelector('.line-del').addEventListener('click', () => {
+    tr.remove();
+    renumberFormLines();
+    recalcForm();
+  });
+}
+
+function renumberFormLines() {
+  document.querySelectorAll('#tbodyFormLines tr').forEach((tr, i) => {
+    tr.querySelector('.line-no').textContent = String(i + 1);
+  });
+}
+
+function recalcForm() {
+  let total = 0;
+  let count = 0;
+  document.querySelectorAll('#tbodyFormLines tr').forEach(tr => {
+    const amt  = Number(tr.querySelector('.line-amount').value || 0);
+    const rate = Number(tr.querySelector('.line-rate').value || 0);
+    const idr  = amt > 0 && rate > 0 ? amt * rate : 0;
+    tr.querySelector('.line-idr').textContent = fmt(idr);
+    total += idr;
+    if (amt > 0) count += 1;
+  });
+  const tf = document.getElementById('tfootFormLines');
+  tf.innerHTML = `<tr>
+      <td colspan="6" style="text-align:right;font-weight:600;">Total (Rp)</td>
+      <td class="num" style="font-weight:700;">${fmt(total)}</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td colspan="8" style="font-size:12px;color:#6b7280;">${count} baris bernilai</td>
+    </tr>`;
+}
+
+function collectLines() {
+  const lines = [];
+  const rows = Array.from(document.querySelectorAll('#tbodyFormLines tr'));
+  for (let i = 0; i < rows.length; i++) {
+    const tr = rows[i];
+    const accountCode = tr.querySelector('.line-account').value;
+    const amount = Number(tr.querySelector('.line-amount').value || 0);
+    const cur = tr.querySelector('.line-cur').value || 'IDR';
+    const rate = cur === 'IDR' ? 1 : Number(tr.querySelector('.line-rate').value || 0);
+
+    if (!accountCode && amount <= 0) continue;  // baris kosong diabaikan
+    if (!accountCode) throw new Error(`Baris ${i + 1}: akun belum dipilih`);
+    if (!(amount > 0)) throw new Error(`Baris ${i + 1}: jumlah harus lebih besar dari 0`);
+    if (!(rate > 0)) throw new Error(`Baris ${i + 1}: kurs ${cur} harus lebih besar dari 0`);
+
+    lines.push({
+      account_code: accountCode,
+      description: tr.querySelector('.line-desc').value.trim() || null,
+      currency_code: cur,
+      exchange_rate: rate,
+      amount
+    });
+  }
+  return lines;
+}
+
+function resetFormHeader() {
+  document.getElementById('fPrDate').value = todayISO();
+  document.getElementById('fNeededDate').value = '';
+  document.getElementById('fSourceAccount').value = '';
+  document.getElementById('fSourceCurrency').value = 'IDR';
+  const rate = document.getElementById('fSourceRate');
+  rate.value = '1';
+  rate.disabled = true;
+  document.getElementById('fPayee').value = '';
+  document.getElementById('fCategory').value = '';
+  document.getElementById('fNotes').value = '';
+  document.getElementById('fSourceBalance').textContent = '';
+  document.getElementById('tbodyFormLines').innerHTML = '';
+  document.getElementById('tfootFormLines').innerHTML = '';
+}
+
+async function openForm(id = null) {
+  if (!state.perms.create) {
+    toast('Anda tidak punya izin membuat payment request.', true);
+    return;
+  }
+  state.formId = id ? Number(id) : null;
+
+  resetFormHeader();
+  document.getElementById('formTitle').textContent = id
+    ? 'Ubah Payment Request (draft)'
+    : 'Payment Request Baru';
+  document.getElementById('formCard').style.display = '';
+
+  if (id) {
+    try {
+      const res = await getPaymentRequest(id);
+      const h = res.header;
+      if (h.status !== 'draft') {
+        toast('Hanya payment request berstatus draft yang bisa diubah.', true);
+        document.getElementById('formCard').style.display = 'none';
+        state.formId = null;
+        return;
+      }
+      document.getElementById('fPrDate').value = String(h.pr_date || '').slice(0, 10);
+      document.getElementById('fNeededDate').value =
+        h.needed_date ? String(h.needed_date).slice(0, 10) : '';
+      document.getElementById('fSourceAccount').value = h.source_account_code || '';
+      const srcCur = String(h.source_currency || 'IDR').trim();
+      document.getElementById('fSourceCurrency').value = srcCur;
+      const rate = document.getElementById('fSourceRate');
+      rate.value = numInput(h.source_rate ?? 1);
+      rate.disabled = srcCur === 'IDR';
+      document.getElementById('fPayee').value = h.payee || '';
+      document.getElementById('fCategory').value = h.category || '';
+      document.getElementById('fNotes').value = h.notes || '';
+      updateSourceHint();
+      (res.lines || []).forEach(l => addLineRow(l));
+    } catch (e) {
+      toast(errMsg(e), true);
+      document.getElementById('formCard').style.display = 'none';
+      state.formId = null;
+      return;
+    }
+  }
+
+  if (!document.querySelectorAll('#tbodyFormLines tr').length) addLineRow();
+  recalcForm();
+  document.getElementById('formCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function onSave(ev) {
+  ev.preventDefault();
+  if (state.saving) return;
+
+  const btnSave = document.getElementById('btnSave');
+  const prDate = document.getElementById('fPrDate').value;
+  if (!prDate) { toast('Tanggal PR wajib diisi.', true); return; }
+
+  const sourceCode = document.getElementById('fSourceAccount').value;
+  if (!sourceCode) { toast('Akun sumber dana (kas/bank) wajib dipilih.', true); return; }
+
+  let lines;
+  try {
+    lines = collectLines();
+  } catch (e) {
+    toast(errMsg(e), true);
+    return;
+  }
+  if (!lines.length) { toast('Minimal satu baris rincian bernilai.', true); return; }
+  if (lines.some(l => l.account_code === sourceCode)) {
+    toast('Akun baris rincian tidak boleh sama dengan akun sumber dana.', true);
+    return;
+  }
+
+  const srcCur = document.getElementById('fSourceCurrency').value || 'IDR';
+  const srcRate = srcCur === 'IDR'
+    ? 1
+    : Number(document.getElementById('fSourceRate').value || 0);
+  if (!(srcRate > 0)) { toast('Kurs sumber dana harus lebih besar dari 0.', true); return; }
+
+  const payload = {
+    pr_date: prDate,
+    needed_date: document.getElementById('fNeededDate').value || null,
+    source_account_code: sourceCode,
+    source_currency: srcCur,
+    source_rate: srcRate,
+    payee: document.getElementById('fPayee').value.trim() || null,
+    category: document.getElementById('fCategory').value.trim() || null,
+    notes: document.getElementById('fNotes').value.trim() || null,
+    lines
+  };
+
+  state.saving = true;
+  btnSave.disabled = true;
+  try {
+    const res = state.formId
+      ? await savePaymentRequest(state.formId, payload)
+      : await createPaymentRequest(payload);
+    const newId = Number(res && res.request_id);
+    toast(`Draft ${res.pr_no} tersimpan (Rp ${fmt(res.total_amount)}).`);
+    document.getElementById('formCard').style.display = 'none';
+    state.formId = null;
+    await loadList(true);
+    if (newId) await openDetail(newId);
+  } catch (e) {
+    toast(errMsg(e), true);
+  } finally {
+    state.saving = false;
+    btnSave.disabled = false;
+  }
+}
+
+// ---------------- detail ----------------
+async function openDetail(id) {
+  try {
+    const res = await getPaymentRequest(id);
+    state.currentId = Number(id);
+    state.detail = res;
+    state.preview = null;
+    document.getElementById('previewCard').style.display = 'none';
+    renderDetail();
+    renderList();
+    document.getElementById('detailCard').style.display = '';
+    document.getElementById('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    toast(errMsg(e), true);
+  }
+}
+
+function renderDetail() {
+  const res = state.detail;
+  if (!res) return;
+  const h = res.header || {};
+  const sum = res.summary || {};
+
+  const src = h.source_account_id
+    ? `${esc(h.source_account_code || '')} — ${esc(h.source_account_name || '')}`
+    : '<span style="color:#991b1b;">(belum dipilih)</span>';
+  const srcNative = Number(h.source_rate || 1) > 1
+    ? `<div style="font-size:12px;color:#6b7280;">Valas ${esc(String(h.source_currency || '').trim())} @ ${fmt(h.source_rate)}</div>`
+    : '';
+
+  document.getElementById('detailHeader').innerHTML = `
+    <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+      <div style="min-width:260px;">
+        <div style="font-size:18px;font-weight:700;display:flex;align-items:center;gap:8px;">
+          ${esc(h.pr_no || '—')} ${statusBadge(h.status)}
+        </div>
+        <div style="font-size:13px;color:#475467;margin-top:4px;">
+          Tanggal PR <b>${fmtDate(h.pr_date)}</b>
+          &middot; Dibutuhkan ${h.needed_date ? '<b>' + fmtDate(h.needed_date) + '</b>' : '—'}
+          &middot; Kategori ${esc(h.category || '—')}
+        </div>
+        <div style="font-size:13px;margin-top:4px;">Dibayarkan kepada: <b>${esc(h.payee || '—')}</b></div>
+        <div style="font-size:13px;">Sumber dana: <b>${src}</b></div>
+        <div style="font-size:12px;color:#6b7280;margin-top:2px;">
+          Saldo buku akun sumber: Rp ${fmt(h.source_balance)}
+        </div>
+        ${srcNative}
+        <div style="font-size:12px;color:#6b7280;margin-top:6px;">
+          Dibuat ${esc(h.created_by_name || '—')} &middot; ${fmtDateTime(h.created_at)}<br>
+          Submit ${esc(h.submitted_by_name || '—')} &middot; ${fmtDateTime(h.submitted_at)}<br>
+          Approve ${esc(h.approved_by_name || '—')} &middot; ${fmtDateTime(h.approved_at)}<br>
+          Eksekusi ${esc(h.executed_by_name || '—')} &middot; ${fmtDateTime(h.executed_at)}
+        </div>
+      </div>
+      <div style="text-align:right;min-width:200px;">
+        <div style="font-size:12px;color:#6b7280;">Total (Rp)</div>
+        <div style="font-size:22px;font-weight:700;">Rp ${fmt(sum.total_amount ?? h.total_amount)}</div>
+        <div style="font-size:12px;color:#6b7280;">${fmt(sum.line_count ?? h.line_count)} baris rincian</div>
+        <div style="font-size:12px;margin-top:6px;">
+          Jurnal: <b>${h.journal_no ? esc(h.journal_no) : '—'}</b>
+          ${h.reversal_journal_id ? '<br><span style="color:#991b1b;">sudah di-reversal</span>' : ''}
+        </div>
+      </div>
+    </div>
+    ${h.notes ? `<div style="font-size:13px;margin-top:10px;padding:8px 10px;background:#f9fafb;border-radius:6px;">
+        <b>Keterangan:</b> ${esc(h.notes)}</div>` : ''}
+    ${h.review_note ? `<div style="font-size:13px;margin-top:8px;padding:8px 10px;background:#fef3c7;border-radius:6px;">
+        <b>Catatan review:</b> ${esc(h.review_note)}</div>` : ''}
+    ${h.cancel_reason ? `<div style="font-size:13px;margin-top:8px;padding:8px 10px;background:#fee2e2;border-radius:6px;">
+        <b>Alasan batal:</b> ${esc(h.cancel_reason)}</div>` : ''}`;
+
+  const lines = res.lines || [];
+  const tb = document.getElementById('tbodyLines');
+  tb.innerHTML = lines.length
+    ? lines.map(l => `<tr>
+        <td>${l.line_no}</td>
+        <td>${esc(l.account_code)} — ${esc(l.account_name)}</td>
+        <td>${esc(l.description || '—')}</td>
+        <td>${esc(l.partner_name || '—')}</td>
+        <td>${esc(l.currency_code || 'IDR')}</td>
+        <td class="num">${fmt(l.exchange_rate)}</td>
+        <td class="num">${fmt(l.amount)}</td>
+        <td class="num">${fmt(l.amount_idr)}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="8" style="text-align:center;color:#6b7280;padding:12px;">Belum ada rincian.</td></tr>';
+
+  document.getElementById('tfootLines').innerHTML = `<tr>
+      <td colspan="7" style="text-align:right;font-weight:600;">Total (Rp)</td>
+      <td class="num" style="font-weight:700;">${fmt(sum.total_amount ?? h.total_amount)}</td>
+    </tr>`;
+
+  const note = [];
+  if (h.period_locked) note.push('Periode ' + String(h.pr_date || '').slice(0, 7) + ' sudah dikunci — eksekusi diblokir.');
+  if (h.status === 'executed') note.push('Jurnal sudah diposting. Untuk membatalkan, gunakan Unpost (membuat jurnal reversal).');
+  if (h.status === 'approved') note.push('Sudah disetujui. Klik Pratinjau Jurnal untuk melihat baris debit/kredit sebelum posting.');
+  if (h.status === 'draft') note.push('Masih draft. Klik Ubah untuk melengkapi rincian, lalu Submit.');
+  if (h.status === 'cancelled') note.push('Payment request dibatalkan dan tidak bisa diaktifkan kembali.');
+  document.getElementById('detailNote').textContent = note.join(' ');
+
+  renderActions();
+}
+
+function renderActions() {
+  const res = state.detail;
+  const h = res && res.header;
+  const bar = document.getElementById('actionBar');
+  if (!h) { bar.innerHTML = ''; return; }
+
+  const btns = [];
+  const add = (act, label, cls) =>
+    btns.push(`<button type="button" class="btn ${cls}" data-act="${act}">${label}</button>`);
+
+  if (h.status === 'draft' && state.perms.create) {
+    add('edit', 'Ubah', 'btn-secondary');
+    add('submit', 'Submit', 'btn-primary');
+    add('delete', 'Hapus', 'btn-secondary');
+  }
+  if (h.status === 'submitted' && state.perms.approve) {
+    add('approve', 'Setujui', 'btn-primary');
+    add('reject', 'Tolak', 'btn-secondary');
+  }
+  if (['draft', 'submitted', 'approved'].includes(h.status) && state.perms.create) {
+    add('cancel', 'Batalkan', 'btn-secondary');
+  }
+  if (h.status === 'approved' && state.perms.execute) {
+    add('preview', 'Pratinjau Jurnal', 'btn-primary');
+  }
+  if (h.status === 'executed') {
+    if (h.journal_id) add('view-journal', 'Lihat Jurnal', 'btn-secondary');
+    if (state.perms.execute) add('unpost', 'Unpost (Reversal)', 'btn-secondary');
+  }
+  if (h.status === 'cancelled' && state.perms.create) {
+    add('delete', 'Hapus', 'btn-secondary');
+  }
+
+  bar.innerHTML = btns.join('');
+  bar.querySelectorAll('button[data-act]').forEach(b => {
+    b.addEventListener('click', () => onAction(b.dataset.act));
+  });
+}
+
+async function refreshDetail(id = state.currentId) {
+  await loadList(true);
+  if (id) {
+    await openDetail(id);
+  } else {
+    state.currentId = null;
+    state.detail = null;
+    document.getElementById('detailCard').style.display = 'none';
+    renderList();
+  }
+}
+
+async function onAction(act) {
+  const res = state.detail;
+  const h = res && res.header;
+  const id = state.currentId;
+  if (!h || !id) return;
+
+  try {
+    if (act === 'edit') { openForm(id); return; }
+
+    if (act === 'view-journal') {
+      if (h.journal_id) window.open(`./journal.html?id=${h.journal_id}`, '_blank');
+      else toast('Jurnal belum terbentuk.', true);
+      return;
+    }
+
+    if (act === 'submit') {
+      if (!confirm(`Submit ${h.pr_no} (Rp ${fmt(h.total_amount)}) untuk persetujuan?`)) return;
+      await submitPaymentRequest(id);
+      toast(`${h.pr_no} disubmit.`);
+      await refreshDetail(id);
+      return;
+    }
+
+    if (act === 'approve') {
+      if (!confirm(`Setujui ${h.pr_no} (Rp ${fmt(h.total_amount)})?`)) return;
+      await approvePaymentRequest(id);
+      toast(`${h.pr_no} disetujui.`);
+      await refreshDetail(id);
+      return;
+    }
+
+    if (act === 'reject') {
+      const reason = prompt(`Alasan menolak ${h.pr_no}:`);
+      if (reason === null) return;
+      if (!reason.trim()) { toast('Alasan penolakan wajib diisi.', true); return; }
+      await rejectPaymentRequest(id, reason.trim());
+      toast(`${h.pr_no} ditolak.`);
+      await refreshDetail(id);
+      return;
+    }
+
+    if (act === 'cancel') {
+      const reason = prompt(`Alasan membatalkan ${h.pr_no} (opsional):`, '');
+      if (reason === null) return;
+      await cancelPaymentRequest(id, reason.trim() || null);
+      toast(`${h.pr_no} dibatalkan.`);
+      await refreshDetail(id);
+      return;
+    }
+
+    if (act === 'unpost') {
+      if (!confirm(`Unpost ${h.pr_no}? Jurnal ${h.journal_no || ''} akan dibuat jurnal REVERSAL (tanggal hari ini) dan status menjadi cancelled.`)) return;
+      const reason = prompt('Alasan unpost (opsional):', '');
+      if (reason === null) return;
+      const out = await unpostPaymentRequest(id, reason.trim() || null);
+      toast(`Unpost selesai. Jurnal reversal: ${out.reversal_journal_no || '(dibuat)'}.`);
+      await refreshDetail(id);
+      return;
+    }
+
+    if (act === 'delete') {
+      if (!confirm(`Hapus permanen ${h.pr_no}? Tindakan ini tidak bisa dibatalkan.`)) return;
+      await deletePaymentRequest(id);
+      toast(`${h.pr_no} dihapus.`);
+      state.currentId = null;
+      state.detail = null;
+      document.getElementById('previewCard').style.display = 'none';
+      await refreshDetail(null);
+      return;
+    }
+
+    if (act === 'preview') {
+      const pv = await previewPaymentRequest(id);
+      state.preview = pv;
+      renderPreview();
+      return;
+    }
+  } catch (e) {
+    toast(errMsg(e), true);
+  }
+}
+
+// ---------------- pratinjau (dry run) + eksekusi ----------------
+function renderPreview() {
+  const pv = state.preview;
+  if (!pv) return;
+  const lines = pv.lines || [];
+  const src = pv.source || {};
+
+  let dNative = 0, cNative = 0, dBase = 0, cBase = 0;
+  const body = [];
+
+  lines.forEach(l => {
+    const dd = Number(l.debit || 0);
+    const db = Number(l.debit_base || 0);
+    dNative += dd; dBase += db;
+    body.push(`<tr>
+      <td>${esc(l.account_code)} — ${esc(l.account_name)}</td>
+      <td>${esc(l.description || '—')}
+        <div style="font-size:11px;color:#6b7280;">${esc(l.currency_code || 'IDR')} @ ${fmt(l.exchange_rate)}</div></td>
+      <td class="num">${fmt(dd)}</td>
+      <td class="num">—</td>
+      <td class="num">${fmt(db)}</td>
+      <td class="num">—</td>
+    </tr>`);
+  });
+
+  const cn = Number(src.credit || 0);
+  const cb = Number(src.credit_base || 0);
+  cNative += cn; cBase += cb;
+  body.push(`<tr style="background:#f9fafb;">
+      <td><b>${esc(src.account_code || '')} — ${esc(src.account_name || '')}</b></td>
+      <td>Dana keluar — ${esc(pv.pr_no || '')}
+        <div style="font-size:11px;color:#6b7280;">${esc(src.currency_code || 'IDR')} @ ${fmt(src.exchange_rate)}</div></td>
+      <td class="num">—</td>
+      <td class="num">${fmt(cn)}</td>
+      <td class="num">—</td>
+      <td class="num">${fmt(cb)}</td>
+    </tr>`);
+
+  const diff = Math.round((dBase - cBase) * 100) / 100;
+  body.push(`<tr style="font-weight:700;background:#eef2ff;">
+      <td colspan="2" style="text-align:right;">TOTAL</td>
+      <td class="num">${fmt(dNative)}</td>
+      <td class="num">${fmt(cNative)}</td>
+      <td class="num">${fmt(dBase)}</td>
+      <td class="num">${fmt(cBase)}</td>
+    </tr>`);
+
+  document.getElementById('tbodyPreview').innerHTML = body.join('');
+
+  document.getElementById('previewMeta').innerHTML = `
+    <div style="display:flex;gap:20px;flex-wrap:wrap;">
+      <div>PR: <b>${esc(pv.pr_no || '')}</b></div>
+      <div>Tanggal: <b>${fmtDate(pv.pr_date)}</b></div>
+      <div>Total: <b>Rp ${fmt(pv.total_amount)}</b></div>
+      <div>Sumber: <b>${esc(src.account_code || '')} ${esc(src.account_name || '')}</b></div>
+      <div>Selisih debit-kredit: <b style="color:${diff === 0 ? '#065f46' : '#991b1b'};">${fmt(diff)}</b></div>
+    </div>
+    ${pv.period_locked ? '<div style="margin-top:8px;padding:8px 10px;background:#fee2e2;border-radius:6px;color:#991b1b;">Periode sudah dikunci — eksekusi akan ditolak server.</div>' : ''}
+    ${!lines.length ? '<div style="margin-top:8px;padding:8px 10px;background:#fee2e2;border-radius:6px;color:#991b1b;">Belum ada baris rincian.</div>' : ''}`;
+
+  const card = document.getElementById('previewCard');
+  card.style.display = '';
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.getElementById('btnConfirmExecute').disabled = !!pv.period_locked || !lines.length;
+}
+
+async function onExecuteConfirm() {
+  const pv = state.preview;
+  const h = state.detail && state.detail.header;
+  const id = state.currentId;
+  if (!pv || !id || !h) return;
+  if (!state.perms.execute) {
+    toast('Anda tidak punya izin eksekusi payment request.', true);
+    return;
+  }
+  if (!confirm(`Posting jurnal PRJ- untuk ${h.pr_no} sebesar Rp ${fmt(pv.total_amount)}?`)) return;
+
+  const btn = document.getElementById('btnConfirmExecute');
+  btn.disabled = true;
+  try {
+    const out = await executePaymentRequest(id);
+    state.preview = null;
+    document.getElementById('previewCard').style.display = 'none';
+    toast(out.already_executed
+      ? `${out.pr_no} sudah pernah dieksekusi (jurnal ${out.journal_no}).`
+      : `Jurnal ${out.journal_no} dibuat (${fmt(out.line_count)} baris, Rp ${fmt(out.total_amount)}).`);
+    await refreshDetail(id);
+  } catch (e) {
+    toast(errMsg(e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
