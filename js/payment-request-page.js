@@ -1,7 +1,7 @@
 // js/payment-request-page.js
 // Page logic: Payment Request (SQL-v11.54).
 // Setiap kali file ini diubah: naikkan BUILD di bawah + query string
-// di payment-request.html (mis. ?v=11.54.1) supaya browser tidak pakai cache lama.
+// di payment-request.html (mis. ?v=11.54.3) supaya browser tidak pakai cache lama.
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
@@ -24,7 +24,7 @@ import {
   getExchangeRate
 } from './payment-request.js';
 
-const BUILD = 'v11.54.1';
+const BUILD = 'v11.54.3';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -32,6 +32,7 @@ const PAGE_SIZE = 100;
 
 const state = {
   perms: { view: false, create: false, approve: false, execute: false },
+  userId: null,       // id user login — dipakai aturan maker-checker
   sources: [],
   accounts: [],
   currencies: [],
@@ -113,6 +114,7 @@ function statusBadge(status) {
   state.perms.create  = await hasPermission('finance.payment_request.create');
   state.perms.approve = await hasPermission('finance.payment_request.approve');
   state.perms.execute = await hasPermission('finance.payment_request.execute');
+  state.userId = user.id;
 
   console.log('[payment-request-page] role', role, 'perms', state.perms);
 
@@ -647,9 +649,17 @@ function renderDetail() {
   if (h.status === 'approved') note.push('Sudah disetujui. Klik Pratinjau Jurnal untuk melihat baris debit/kredit sebelum posting.');
   if (h.status === 'draft') note.push('Masih draft. Klik Ubah untuk melengkapi rincian, lalu Submit.');
   if (h.status === 'cancelled') note.push('Payment request dibatalkan dan tidak bisa diaktifkan kembali.');
+  if (h.status === 'submitted' && isOwnPR(h)) {
+    note.push('PR ini Anda buat sendiri — menunggu persetujuan user lain (maker-checker: pembuat tidak boleh menyetujui PR sendiri).');
+  }
   document.getElementById('detailNote').textContent = note.join(' ');
 
   renderActions();
+}
+
+// Maker-checker: true bila PR ini dibuat oleh user yang sedang login.
+function isOwnPR(h) {
+  return !!state.userId && !!h && String(h.created_by || '') === String(state.userId);
 }
 
 function renderActions() {
@@ -667,7 +677,7 @@ function renderActions() {
     add('submit', 'Submit', 'btn-primary');
     add('delete', 'Hapus', 'btn-secondary');
   }
-  if (h.status === 'submitted' && state.perms.approve) {
+  if (h.status === 'submitted' && state.perms.approve && !isOwnPR(h)) {
     add('approve', 'Setujui', 'btn-primary');
     add('reject', 'Tolak', 'btn-secondary');
   }
@@ -727,6 +737,10 @@ async function onAction(act) {
     }
 
     if (act === 'approve') {
+      if (isOwnPR(h)) {
+        toast('PR ini Anda buat sendiri — maker-checker: harus disetujui user lain.', true);
+        return;
+      }
       if (!confirm(`Setujui ${h.pr_no} (Rp ${fmt(h.total_amount)})?`)) return;
       await approvePaymentRequest(id);
       toast(`${h.pr_no} disetujui.`);
@@ -873,7 +887,11 @@ async function onExecuteConfirm() {
       : `Jurnal ${out.journal_no} dibuat (${fmt(out.line_count)} baris, Rp ${fmt(out.total_amount)}).`);
     await refreshDetail(id);
   } catch (e) {
-    toast(errMsg(e), true);
+    const msg = errMsg(e);
+    const missing = /schema cache|does not exist|Could not find the function|PGRST20\d/i.test(msg);
+    toast(missing
+      ? 'Fungsi execute_payment_request belum ada di database. Jalankan SQL/SQL-v11.54.3-fix-execute-and-maker-checker.sql di Supabase SQL Editor, lalu reload halaman ini.'
+      : 'Posting gagal: ' + msg, true);
   } finally {
     btn.disabled = false;
   }

@@ -8,7 +8,7 @@ import {
   approvePaymentRequest, rejectPaymentRequest
 } from './approval.js';
 
-const BUILD = 'v11.54.2';
+const BUILD = 'v11.54.3';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -36,6 +36,7 @@ function fmtDateTime(ts) {
 }
 
 let currentRole = null;
+let myUserId = null;    // id user login — aturan maker-checker PR
 let currentMode = 'supervisor_only';
 let perms = { approve: false, reject: false, void: false, prView: false, prApprove: false };
 
@@ -51,6 +52,7 @@ const linesCache = {};
 (async () => {
   const user = await requireAuth();
   if (!user) return;
+  myUserId = user.id;
 
   currentRole = await requirePageAccess('approval');
   if (!currentRole) return;
@@ -405,8 +407,9 @@ async function loadPRList() {
     prRows = [];
     wrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">
       Gagal memuat payment request: ${esc(err.message || err)}<br>
-      <span style="font-size:12px;color:#6b7280;">Pastikan SQL/SQL-v11.54.1-fix-list-payment-requests.sql
-      &amp; SQL/SQL-v11.54.2-pr-admin-approval.sql sudah dieksekusi di Supabase.</span>
+      <span style="font-size:12px;color:#6b7280;">Pastikan SQL/SQL-v11.54.1-fix-list-payment-requests.sql,
+      SQL/SQL-v11.54.2-pr-admin-approval.sql, dan SQL/SQL-v11.54.3-fix-execute-and-maker-checker.sql
+      sudah dieksekusi di Supabase.</span>
     </div>`;
   }
 }
@@ -425,7 +428,10 @@ function renderPRList() {
     const actions = [
       `<button class="btn btn-secondary" style="padding:6px 12px;font-size:12px;" data-pr-detail="${pr.request_id}">📋 Lihat detail</button>`
     ];
-    if (perms.prApprove) {
+    if (isMyOwnPR(pr)) {
+      actions.push('<span style="font-size:12px;color:#b45309;">Dibuat oleh Anda — tidak bisa menyetujui PR sendiri (maker-checker).</span>');
+    }
+    if (perms.prApprove && !isMyOwnPR(pr)) {
       actions.push(`<button class="btn btn-primary" style="padding:6px 12px;font-size:12px;" data-pr-approve="${pr.request_id}">Setujui</button>`);
       actions.push(`<button class="btn btn-danger" style="padding:6px 12px;font-size:12px;" data-pr-reject="${pr.request_id}">Tolak</button>`);
     }
@@ -463,6 +469,11 @@ function renderPRList() {
   wrap.querySelectorAll('[data-pr-detail]').forEach(btn => {
     btn.addEventListener('click', () => togglePRDetail(Number(btn.dataset.prDetail), btn));
   });
+}
+
+// Maker-checker: true bila PR dibuat oleh user yang sedang login.
+function isMyOwnPR(pr) {
+  return !!myUserId && !!pr && String(pr.created_by || '') === String(myUserId);
 }
 
 // ============================================================
@@ -564,6 +575,11 @@ function renderPRDetailPanel(panel, res) {
 // ============================================================
 async function onApprovePR(prId) {
   if (!perms.prApprove) { toast('Tidak ada akses approve payment request', true); return; }
+  const row = prRows.find(r => Number(r.request_id) === Number(prId));
+  if (isMyOwnPR(row)) {
+    toast('PR ini Anda buat sendiri — maker-checker: harus disetujui user lain.', true);
+    return;
+  }
   if (!confirm('Setujui payment request ini? Setelah disetujui, finance dapat mengeksekusi pembayaran.')) return;
   try {
     await approvePaymentRequest(prId);
@@ -577,6 +593,11 @@ async function onApprovePR(prId) {
 
 async function onRejectPR(prId) {
   if (!perms.prApprove) { toast('Tidak ada akses menolak payment request', true); return; }
+  const row = prRows.find(r => Number(r.request_id) === Number(prId));
+  if (isMyOwnPR(row)) {
+    toast('PR ini Anda buat sendiri — maker-checker: harus ditolak/disetujui user lain.', true);
+    return;
+  }
   const reason = prompt('Alasan menolak payment request:');
   if (!reason) return;
   try {
