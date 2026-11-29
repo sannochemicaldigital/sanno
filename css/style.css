@@ -83,10 +83,13 @@ tbody tr:hover { background: #f9fafb; }
 
 /* ---------------------------------------------------------------
    Payment Request — tabel rincian FORM (payment-request.html #tblFormLines)
-   Kolom dipatok supaya satu baris muat penuh tanpa scroll ke samping:
-     Akun       : 110px  (50% dari 220px sebelumnya)
-     Kurs       :  55px  (50% dari 110px sebelumnya)
-     Keterangan : mengambil sisa lebar, minimal 198px (110% dari 180px)
+   Kolom dipatok supaya satu baris muat penuh tanpa scroll ke samping.
+   Patokan: 1 karakter = 7px (digit Segoe UI 13px, diukur di browser).
+     Akun       : 131px = 110 + 21  (+3 karakter)
+     Kurs       :  69px =  55 + 14  (+2 karakter)
+     Keterangan : minimal 163px = 198 - 35 (-5 karakter) dan menyerap
+                  sisa lebar tabel; pada layar lebar kolom ini otomatis
+                  menyusut 35px karena Akun & Kurs bertambah 21+14px.
    `table-layout: fixed` wajib: tanpa itu lebar kolom Akun ditentukan oleh
    <select> (selebar teks opsi akun terpanjang) dan kolom Kurs oleh lebar
    default <input type="number">, sehingga keduanya tampak kelewat lebar.
@@ -112,7 +115,7 @@ tbody tr:hover { background: #f9fafb; }
 }
 #tblFormLines .line-rate,
 #tblFormLines .line-amount { text-align: right; }
-/* Kolom Kurs hanya 55px: sembunyikan spinner agar angka kurs tetap terbaca */
+/* Kolom Kurs hanya 69px: sembunyikan spinner agar angka kurs tetap terbaca */
 #tblFormLines .line-rate::-webkit-outer-spin-button,
 #tblFormLines .line-rate::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 #tblFormLines .line-rate { -moz-appearance: textfield; appearance: textfield; }
