@@ -24,7 +24,7 @@ import {
   getExchangeRate
 } from './payment-request.js';
 
-const BUILD = 'v11.54.4';
+const BUILD = 'v11.54.5';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -88,6 +88,25 @@ function errMsg(e) {
   m = m.replace(/^(ERROR|error|Error)\s*:\s*/, '');
   return m || 'Terjadi kesalahan';
 }
+// ---------------- CSV (ekspor detail) ----------------
+// Pola sama dengan js/hutang-page.js: BOM UTF-8 + pemisah koma, angka mentah
+// (tanpa pemisah ribuan) supaya Excel/LibreOffice membacanya sebagai angka.
+function csvEscape(v) {
+  if (v === null || v === undefined) return '';
+  const s = String(v);
+  if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+function downloadCSV(filename, rows) {
+  const text = rows.map(r => r.map(csvEscape).join(',')).join('\r\n');
+  const blob = new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  document.body.removeChild(a); URL.revokeObjectURL(url);
+}
+
 function statusBadge(status) {
   const map = {
     draft:     { bg:'#e5e7eb', fg:'#374151', label:'Draft' },
@@ -665,6 +684,66 @@ function renderDetail() {
   renderActions();
 }
 
+// ---------------- ekspor CSV detail PR ----------------
+// Struktur: blok identitas (label,nilai) -> baris kosong -> tabel rincian ->
+// baris TOTAL. Angka dikirim mentah agar bisa dijumlahkan di Excel.
+function exportDetailCSV() {
+  const res = state.detail;
+  const h = res && res.header;
+  if (!h) { toast('Buka detail payment request dulu.', true); return; }
+
+  const lines = res.lines || [];
+  const sum = res.summary || {};
+  const total = Number(sum.total_amount ?? h.total_amount ?? 0);
+  const srcCur = String(h.source_currency || 'IDR').trim().toUpperCase();
+  // "Nama — waktu" hanya bila waktunya ada.
+  const who = (name, ts) => [name || '', ts ? fmtDateTime(ts) : ''].filter(Boolean).join(' — ');
+
+  const rows = [];
+  rows.push(['PAYMENT REQUEST', h.pr_no || '']);
+  rows.push(['Status', String(h.status || '').toUpperCase()]);
+  rows.push(['Tanggal PR', fmtDate(h.pr_date)]);
+  rows.push(['Dibutuhkan tanggal', fmtDate(h.needed_date)]);
+  rows.push(['Kategori', h.category || '']);
+  rows.push(['Dibayarkan kepada', h.payee || '']);
+  rows.push(['Sumber dana', `${h.source_account_code || ''} ${h.source_account_name || ''}`.trim()]);
+  rows.push(['Mata uang sumber', srcCur]);
+  if (srcCur !== 'IDR') rows.push(['Kurs sumber', Number(h.source_rate || 1)]);
+  rows.push(['Saldo buku sumber', Number(h.source_balance ?? sum.source_balance ?? 0)]);
+  rows.push(['Total (Rp)', total]);
+  rows.push(['Jumlah baris', Number(sum.line_count ?? h.line_count ?? lines.length)]);
+  if (h.journal_no) rows.push(['Jurnal', h.journal_no]);
+  if (h.reversal_journal_id) rows.push(['Jurnal reversal (id)', h.reversal_journal_id]);
+  if (h.status === 'cancelled' && h.cancel_reason) rows.push(['Alasan pembatalan', h.cancel_reason]);
+  if (h.notes) rows.push(['Catatan pemohon', h.notes]);
+  if (h.review_note) rows.push(['Catatan persetujuan', h.review_note]);
+  rows.push(['Dibuat oleh', who(h.created_by_name, h.created_at)]);
+  rows.push(['Diajukan oleh', who(h.submitted_by_name, h.submitted_at)]);
+  rows.push(['Disetujui oleh', who(h.approved_by_name, h.approved_at)]);
+  rows.push(['Dieksekusi oleh', who(h.executed_by_name, h.executed_at)]);
+  if (h.cancelled_at) rows.push(['Dibatalkan oleh', who(h.cancelled_by_name, h.cancelled_at)]);
+  rows.push([]);
+  rows.push(['No', 'Kode Akun', 'Nama Akun', 'Keterangan', 'Partner', 'Valas', 'Kurs', 'Jumlah', 'Jumlah (Rp)']);
+  lines.forEach((l, i) => {
+    rows.push([
+      Number(l.line_no ?? (i + 1)),
+      l.account_code || '',
+      l.account_name || '',
+      l.description || '',
+      l.partner_name || '',
+      String(l.currency_code || 'IDR').trim().toUpperCase(),
+      Number(l.exchange_rate || 1),
+      Number(l.amount || 0),
+      Number(l.amount_idr || 0)
+    ]);
+  });
+  rows.push(['', '', '', '', '', '', 'TOTAL', '', total]);
+
+  const filename = `${(h.pr_no || 'payment-request').replace(/[^A-Za-z0-9_-]+/g, '-')}.csv`;
+  downloadCSV(filename, rows);
+  toast(`CSV ${filename} diunduh.`);
+}
+
 // Maker-checker: true bila PR ini dibuat oleh user yang sedang login.
 function isOwnPR(h) {
   return !!state.userId && !!h && String(h.created_by || '') === String(state.userId);
@@ -697,6 +776,12 @@ function renderActions() {
   if (h.status === 'executed') {
     if (h.journal_id) add('view-journal', 'Lihat Jurnal', 'btn-secondary');
     if (state.perms.execute) add('unpost', 'Unpost (Reversal)', 'btn-secondary');
+  }
+  // Cetak (A4, halaman payment-request-print.html) & ekspor CSV detail —
+  // tersedia untuk siapa pun yang boleh melihat detail PR ini.
+  if (state.perms.view) {
+    add('print', '🖨 Cetak', 'btn-secondary');
+    add('csv', 'Export CSV', 'btn-secondary');
   }
   // Hapus: superadmin boleh semua status (SQL-v11.54.4 — jurnal ikut terhapus);
   // role lain tetap hanya draft/cancelled tanpa jurnal (aturan DB v11.54).
@@ -734,6 +819,16 @@ async function onAction(act) {
 
   try {
     if (act === 'edit') { openForm(id); return; }
+
+    if (act === 'print') {
+      window.open(`./payment-request-print.html?id=${id}`, '_blank');
+      return;
+    }
+
+    if (act === 'csv') {
+      exportDetailCSV();
+      return;
+    }
 
     if (act === 'view-journal') {
       if (h.journal_id) window.open(`./journal.html?id=${h.journal_id}`, '_blank');
