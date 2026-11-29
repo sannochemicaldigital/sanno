@@ -6,10 +6,13 @@ import { hasPermission } from './permissions.js';
 import { listItems, createItem } from './items.js';
 import { supabase } from './supabase-client.js';
 import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from './units.js';
+import {
+  listSalesCategories, saveSalesCategory, listSalesCatalog, setSalesCatalog
+} from './sales-catalog.js';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.24.5';
+const BUILD = 'v11.56.0';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -58,7 +61,8 @@ const perms = {
   create: false, stockIn: false, viewPrice: false, viewMovement: false,
   stockAdjust: false, stockAdjustPost: false,
   opnameView: false, opnameCreate: false, opnameApprove: false,
-  priceListView: false, priceListManage: false
+  priceListView: false, priceListManage: false,
+  salesCatalogManage: false
 };
 const invFilter = {
   search: '',
@@ -127,6 +131,15 @@ let priceListHistOffset = 0;
 let priceListHistTotalCount = 0;
 let priceListHistReqSeq = 0;
 
+// ---------- state tab katalog sales (v11.56.0) ----------
+let salesCatalogInitialized = false;
+let scCategories = [];          // hasil list_sales_categories()
+let scRows = [];                // hasil list_sales_catalog()
+let scSelected = new Set();     // item_id yang dicentang
+let scEditCategoryId = null;    // null = mode tambah, angka = mode edit
+let scReqSeq = 0;               // penjaga urutan respons (search debounce)
+const scFilter = { search: '', categoryId: '', visible: '' };
+
 (async () => {
   const user = await requireAuth();
   if (!user) return;
@@ -148,6 +161,7 @@ let priceListHistReqSeq = 0;
   perms.opnameApprove= await hasPermission('inventory.opname.approve');
   perms.priceListView   = await hasPermission('inventory.price_list.view');
   perms.priceListManage = await hasPermission('inventory.price_list.manage');
+  perms.salesCatalogManage = await hasPermission('inventory.sales_catalog.manage');
 
   if (!perms.create)  document.getElementById('form-new-item').style.display = 'none';
   if (!perms.stockIn) document.getElementById('form-stock-in').style.display = 'none';
@@ -159,6 +173,12 @@ let priceListHistReqSeq = 0;
   if (!perms.priceListView) {
     const plTabBtn = document.querySelector('.tabs button[data-tab="pricelist"]');
     if (plTabBtn) plTabBtn.style.display = 'none';
+  }
+
+  // Katalog Sales = alat pengelolaan (tanpa izin -> tab disembunyikan total).
+  if (!perms.salesCatalogManage) {
+    const scTabBtn = document.querySelector('.tabs button[data-tab="sales-catalog"]');
+    if (scTabBtn) scTabBtn.style.display = 'none';
   }
 
   const stockInDate = document.querySelector('#form-stock-in [name=movement_date]');
@@ -199,6 +219,17 @@ let priceListHistReqSeq = 0;
         catch (err) {
           const el = document.getElementById('tbody-price-list');
           if (el) el.innerHTML = `<tr><td colspan="9" style="color:#b91c1c;">Gagal memuat: ${esc(err.message)}</td></tr>`;
+        }
+      }
+
+      if (btn.dataset.tab === 'sales-catalog' && !salesCatalogInitialized) {
+        salesCatalogInitialized = true;
+        try { await initSalesCatalogTab(); }
+        catch (err) {
+          const el = document.getElementById('tbody-sales-catalog');
+          if (el) el.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">Gagal memuat: ${esc(err.message)}</td></tr>`;
+          const cat = document.getElementById('tbody-sc-categories');
+          if (cat) cat.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">Gagal memuat: ${esc(err.message)}</td></tr>`;
         }
       }
     });
@@ -2832,3 +2863,418 @@ async function renderUnitsList() {
     wrap.innerHTML = `<div style="color:#b91c1c;text-align:center;padding:12px;">${esc(err.message)}</div>`;
   }
 }
+
+// ============================================================
+// TAB KATALOG SALES (v11.56.0)
+// Mengelola kategori jual + item mana yang tampil di dropdown Sales Order.
+// Semua tulis lewat RPC (js/sales-catalog.js) — tidak ada .update() langsung.
+// ============================================================
+async function initSalesCatalogTab() {
+  wireSalesCatalog();
+  await Promise.all([reloadSalesCategories(), reloadSalesCatalogRows()]);
+  updateScSelectionInfo();
+  syncScSelectAll();
+}
+
+function wireSalesCatalog() {
+  document.getElementById('form-sc-category')
+    ?.addEventListener('submit', onSaveScCategory);
+  document.getElementById('scCatCancelBtn')
+    ?.addEventListener('click', () => resetScCategoryForm());
+
+  document.getElementById('scRefreshBtn')?.addEventListener('click', async () => {
+    await Promise.all([reloadSalesCategories(), reloadSalesCatalogRows()]);
+    syncScSelectAll();
+  });
+
+  // pencarian: debounce 300 ms (pola sama dengan tab lain)
+  const searchEl = document.getElementById('scSearch');
+  if (searchEl) {
+    let t = null;
+    searchEl.addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        scFilter.search = searchEl.value.trim();
+        reloadSalesCatalogRows();
+      }, 300);
+    });
+  }
+
+  const catSel = document.getElementById('scFilterCategory');
+  if (catSel) {
+    catSel.addEventListener('change', () => {
+      scFilter.categoryId = catSel.value;
+      reloadSalesCatalogRows();
+    });
+  }
+
+  const visSel = document.getElementById('scFilterVisible');
+  if (visSel) {
+    visSel.addEventListener('change', () => {
+      scFilter.visible = visSel.value;
+      reloadSalesCatalogRows();
+    });
+  }
+
+  const selAll = document.getElementById('scSelectAll');
+  if (selAll) {
+    selAll.addEventListener('change', () => {
+      scSelected = new Set();
+      if (selAll.checked) scRows.forEach(r => scSelected.add(Number(r.item_id)));
+      document.querySelectorAll('#tbody-sales-catalog [data-sc-item]').forEach(cb => {
+        cb.checked = selAll.checked;
+      });
+      updateScSelectionInfo();
+    });
+  }
+
+  document.getElementById('scApplyCategoryBtn')
+    ?.addEventListener('click', () => onBulkSalesCatalog('category'));
+  document.getElementById('scShowBtn')
+    ?.addEventListener('click', () => onBulkSalesCatalog('show'));
+  document.getElementById('scHideBtn')
+    ?.addEventListener('click', () => onBulkSalesCatalog('hide'));
+}
+
+function updateScSelectionInfo() {
+  const el = document.getElementById('scSelectionInfo');
+  if (el) el.textContent = `${scSelected.size} item dipilih`;
+}
+
+function syncScSelectAll() {
+  const selAll = document.getElementById('scSelectAll');
+  if (!selAll) return;
+  const boxes = Array.from(document.querySelectorAll('#tbody-sales-catalog [data-sc-item]'));
+  selAll.checked = boxes.length > 0 && boxes.every(cb => cb.checked);
+  selAll.indeterminate = !selAll.checked && boxes.some(cb => cb.checked);
+}
+
+// ---------- kategori jual ----------
+async function reloadSalesCategories() {
+  const tbody = document.getElementById('tbody-sc-categories');
+  if (tbody) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  }
+  try {
+    scCategories = await listSalesCategories();
+  } catch (err) {
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">Gagal memuat: ${esc(err.message)}</td></tr>`;
+    }
+    return;
+  }
+  renderScCategories();
+  fillScCategorySelects();
+}
+
+function renderScCategories() {
+  const tbody = document.getElementById('tbody-sc-categories');
+  if (!tbody) return;
+
+  if (!scCategories.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Belum ada kategori. Tambahkan lewat form di atas.</td></tr>';
+    return;
+  }
+
+  const badgeAktif =
+    '<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Aktif</span>';
+  const badgeNonaktif =
+    '<span style="background:#e5e7eb;color:#374151;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Nonaktif</span>';
+
+  tbody.innerHTML = scCategories.map(c => `
+    <tr>
+      <td class="num">${esc(c.sort_order)}</td>
+      <td><strong>${esc(c.name)}</strong></td>
+      <td style="font-size:13px;color:#6b7280;">${c.description ? esc(c.description) : '—'}</td>
+      <td class="num">${fmt(c.item_count)}</td>
+      <td class="num">${fmt(c.visible_count)}</td>
+      <td>${c.is_active ? badgeAktif : badgeNonaktif}</td>
+      <td style="white-space:nowrap;">
+        <button type="button" class="btn btn-secondary" data-sc-cat-edit="${c.id}"
+                style="padding:3px 10px;font-size:12px;">Edit</button>
+        <button type="button" class="btn btn-secondary" data-sc-cat-toggle="${c.id}"
+                data-sc-cat-next="${c.is_active ? '0' : '1'}"
+                style="padding:3px 10px;font-size:12px;">${c.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+      </td>
+    </tr>
+  `).join('');
+
+  tbody.querySelectorAll('[data-sc-cat-edit]').forEach(btn => {
+    btn.addEventListener('click', () => startEditScCategory(Number(btn.dataset.scCatEdit)));
+  });
+  tbody.querySelectorAll('[data-sc-cat-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => toggleScCategory(
+      Number(btn.dataset.scCatToggle),
+      btn.dataset.scCatNext === '1'
+    ));
+  });
+}
+
+function fillScCategorySelects() {
+  // filter: semua kategori (aktif & nonaktif) agar item lama tetap bisa dicari
+  const filterSel = document.getElementById('scFilterCategory');
+  if (filterSel) {
+    const cur = filterSel.value;
+    filterSel.innerHTML = '<option value="">Semua kategori</option>' +
+      scCategories.map(c =>
+        `<option value="${c.id}">${esc(c.name)}${c.is_active ? '' : ' (nonaktif)'}</option>`
+      ).join('');
+    filterSel.value = cur;
+  }
+
+  // bulk: hanya kategori aktif + opsi "tanpa kategori" (value 0)
+  const bulkSel = document.getElementById('scBulkCategory');
+  if (bulkSel) {
+    const cur = bulkSel.value;
+    bulkSel.innerHTML = '<option value="">— Pilih kategori —</option>' +
+      '<option value="0">— Tanpa kategori —</option>' +
+      scCategories.filter(c => c.is_active).map(c =>
+        `<option value="${c.id}">${esc(c.name)}</option>`
+      ).join('');
+    bulkSel.value = cur;
+  }
+}
+
+function startEditScCategory(id) {
+  const c = scCategories.find(x => Number(x.id) === Number(id));
+  if (!c) return;
+  scEditCategoryId = Number(c.id);
+
+  const nameEl = document.getElementById('scCatName');
+  const descEl = document.getElementById('scCatDesc');
+  const sortEl = document.getElementById('scCatSort');
+  const activeEl = document.getElementById('scCatActive');
+  const infoEl = document.getElementById('scCatEditInfo');
+  const cancelBtn = document.getElementById('scCatCancelBtn');
+  const saveBtn = document.getElementById('scCatSaveBtn');
+
+  if (nameEl) nameEl.value = c.name || '';
+  if (descEl) descEl.value = c.description || '';
+  if (sortEl) sortEl.value = Number(c.sort_order) || 0;
+  if (activeEl) activeEl.checked = c.is_active !== false;
+  if (infoEl) {
+    infoEl.style.display = 'block';
+    infoEl.textContent = `Mode edit: kategori "${c.name}" (id ${c.id}). Tekan "Batal edit" untuk menambah kategori baru.`;
+  }
+  if (cancelBtn) cancelBtn.style.display = 'inline-block';
+  if (saveBtn) saveBtn.textContent = 'Simpan Perubahan';
+  nameEl?.focus();
+  document.getElementById('form-sc-category')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function resetScCategoryForm() {
+  scEditCategoryId = null;
+  const nameEl = document.getElementById('scCatName');
+  const descEl = document.getElementById('scCatDesc');
+  const sortEl = document.getElementById('scCatSort');
+  const activeEl = document.getElementById('scCatActive');
+  const infoEl = document.getElementById('scCatEditInfo');
+  const cancelBtn = document.getElementById('scCatCancelBtn');
+  const saveBtn = document.getElementById('scCatSaveBtn');
+
+  if (nameEl) nameEl.value = '';
+  if (descEl) descEl.value = '';
+  if (sortEl) sortEl.value = 10;
+  if (activeEl) activeEl.checked = true;
+  if (infoEl) { infoEl.style.display = 'none'; infoEl.textContent = ''; }
+  if (cancelBtn) cancelBtn.style.display = 'none';
+  if (saveBtn) saveBtn.textContent = 'Simpan Kategori';
+}
+
+async function onSaveScCategory(e) {
+  e.preventDefault();
+  const name = (document.getElementById('scCatName')?.value || '').trim();
+  const desc = (document.getElementById('scCatDesc')?.value || '').trim();
+  const sort = Number(document.getElementById('scCatSort')?.value) || 0;
+  const active = document.getElementById('scCatActive')?.checked !== false;
+  const btn = document.getElementById('scCatSaveBtn');
+
+  if (!name) { toast('Nama kategori wajib diisi', true); return; }
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan...'; }
+  try {
+    const res = await saveSalesCategory({
+      id: scEditCategoryId,
+      name,
+      description: desc || null,
+      sortOrder: sort,
+      isActive: active
+    });
+    toast(`✓ Kategori "${(res && res.name) || name}" ${(res && res.created) ? 'ditambahkan' : 'disimpan'}`);
+    resetScCategoryForm();
+    await Promise.all([reloadSalesCategories(), reloadSalesCatalogRows()]);
+    syncScSelectAll();
+  } catch (err) {
+    toast('Gagal: ' + (err && err.message ? err.message : err), true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      // setelah simpan sukses form sudah di-reset -> teks tombol ikut mode saat ini
+      btn.textContent = scEditCategoryId != null ? 'Simpan Perubahan' : 'Simpan Kategori';
+    }
+  }
+}
+
+async function toggleScCategory(id, aktif) {
+  const c = scCategories.find(x => Number(x.id) === Number(id));
+  if (!c) return;
+  if (!aktif && !confirm(`Nonaktifkan kategori "${c.name}"?\n\nItem yang sudah memakai kategori ini tetap tersimpan, tetapi kategori tidak bisa dipilih lagi untuk item lain.`)) {
+    return;
+  }
+  try {
+    await saveSalesCategory({
+      id: Number(c.id),
+      name: c.name,
+      description: c.description || null,
+      sortOrder: Number(c.sort_order) || 0,
+      isActive: aktif
+    });
+    toast(`✓ Kategori "${c.name}" ${aktif ? 'diaktifkan' : 'dinonaktifkan'}`);
+    await reloadSalesCategories();
+  } catch (err) {
+    toast('Gagal: ' + (err && err.message ? err.message : err), true);
+  }
+}
+
+// ---------- item katalog ----------
+async function reloadSalesCatalogRows() {
+  const seq = ++scReqSeq;
+  const tbody = document.getElementById('tbody-sales-catalog');
+  if (tbody) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  }
+
+  const visible = scFilter.visible === '1' ? true
+                : scFilter.visible === '0' ? false
+                : null;
+
+  let rows;
+  try {
+    rows = await listSalesCatalog({
+      search: scFilter.search,
+      categoryId: scFilter.categoryId,
+      visible
+    });
+  } catch (err) {
+    if (seq !== scReqSeq) return; // respons lama, abaikan
+    scRows = [];
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">Gagal memuat: ${esc(err.message)}</td></tr>`;
+    }
+    const info = document.getElementById('scInfo');
+    if (info) info.textContent = '';
+    updateScSelectionInfo();
+    return;
+  }
+  if (seq !== scReqSeq) return;
+
+  scRows = rows || [];
+
+  // buang centang item yang tidak ada lagi di hasil filter
+  const ids = new Set(scRows.map(r => Number(r.item_id)));
+  scSelected = new Set([...scSelected].filter(id => ids.has(id)));
+
+  renderScRows();
+  updateScSelectionInfo();
+  syncScSelectAll();
+}
+
+function renderScRows() {
+  const tbody = document.getElementById('tbody-sales-catalog');
+  if (!tbody) return;
+  const info = document.getElementById('scInfo');
+
+  if (!scRows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Tidak ada item sesuai filter.</td></tr>';
+    if (info) info.textContent = '';
+    return;
+  }
+
+  const badgeTampil =
+    '<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Tampil</span>';
+  const badgeSembunyi =
+    '<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Disembunyikan</span>';
+
+  tbody.innerHTML = scRows.map(r => {
+    const id = Number(r.item_id);
+    const visible = r.is_sales_visible !== false;
+    const namaUtama = r.nama_jual ? r.nama_jual : r.item_name;
+    const namaKedua = (r.nama_jual && r.nama_jual !== r.item_name) ? r.item_name : '';
+    return `
+    <tr style="${visible ? '' : 'background:#fff7ed;'}">
+      <td><input type="checkbox" data-sc-item="${id}" ${scSelected.has(id) ? 'checked' : ''}></td>
+      <td style="font-family:monospace;font-size:12px;">${esc(r.sku)}</td>
+      <td>
+        <div style="font-weight:600;">${esc(namaUtama)}</div>
+        ${namaKedua ? `<div style="font-size:12px;color:#6b7280;">${esc(namaKedua)}</div>` : ''}
+      </td>
+      <td>${r.unit ? esc(r.unit) : '—'}</td>
+      <td>${r.category_name ? esc(r.category_name) : '<span style="color:#9ca3af;">Tanpa kategori</span>'}</td>
+      <td>${visible ? badgeTampil : badgeSembunyi}</td>
+      <td class="num">${fmt(r.stock_qty)}</td>
+    </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('[data-sc-item]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const id = Number(cb.dataset.scItem);
+      if (cb.checked) scSelected.add(id);
+      else scSelected.delete(id);
+      updateScSelectionInfo();
+      syncScSelectAll();
+    });
+  });
+
+  if (info) {
+    const hidden = scRows.filter(r => r.is_sales_visible === false).length;
+    info.textContent = `${scRows.length} item · ${scRows.length - hidden} tampil · ${hidden} disembunyikan`;
+  }
+}
+
+async function onBulkSalesCatalog(mode) {
+  const ids = [...scSelected];
+  if (!ids.length) {
+    toast('Centang dulu item yang mau diubah', true);
+    return;
+  }
+
+  const payload = { itemIds: ids };
+  let suksesPesan = '';
+
+  if (mode === 'category') {
+    const bulkSel = document.getElementById('scBulkCategory');
+    const val = bulkSel ? bulkSel.value : '';
+    if (val === '') {
+      toast('Pilih kategori tujuan dulu', true);
+      return;
+    }
+    payload.setCategory = true;
+    payload.categoryId = val === '0' ? null : Number(val);
+    const nama = val === '0'
+      ? 'tanpa kategori'
+      : `kategori "${scCategories.find(c => Number(c.id) === Number(val))?.name || val}"`;
+    suksesPesan = `${ids.length} item diset ke ${nama}`;
+  } else {
+    payload.isVisible = (mode === 'show');
+    suksesPesan = (mode === 'show')
+      ? `${ids.length} item ditampilkan di Katalog Sales`
+      : `${ids.length} item disembunyikan dari Katalog Sales`;
+    if (mode === 'hide' && !confirm(
+      `Sembunyikan ${ids.length} item dari dropdown Sales Order?\n\n` +
+      'Item tidak bisa dipilih untuk SO baru. Dokumen lama (SO/DO/invoice) tetap utuh.'
+    )) {
+      return;
+    }
+  }
+
+  try {
+    const res = await setSalesCatalog(payload);
+    const n = (res && res.updated != null) ? res.updated : ids.length;
+    toast(`✓ ${suksesPesan} (${n} baris)`);
+    await Promise.all([reloadSalesCatalogRows(), reloadSalesCategories()]);
+    syncScSelectAll();
+  } catch (err) {
+    toast('Gagal: ' + (err && err.message ? err.message : err), true);
+  }
+}
+
