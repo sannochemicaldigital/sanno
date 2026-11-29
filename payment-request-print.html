@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cetak Payment Request — Sanno Accounting</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      font-size: 12px;
+      color: #1a1a1a;
+      background: #f4f6f8;
+      padding: 20px;
+    }
+
+    .toolbar {
+      max-width: 210mm;
+      margin: 0 auto 12px;
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .toolbar button {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .btn-print { background: #2563eb; color: #fff; }
+    .btn-print:hover { background: #1d4ed8; }
+    .btn-close { background: #e5e7eb; color: #374151; }
+    .btn-close:hover { background: #d1d5db; }
+
+    .paper {
+      max-width: 210mm;
+      min-height: 297mm;
+      margin: 0 auto;
+      background: #fff;
+      padding: 15mm 15mm;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+    }
+
+    .company-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 3px solid #2563eb;
+      padding-bottom: 12px;
+      margin-bottom: 20px;
+    }
+    .company-left { flex: 1; }
+    .company-logo { max-height: 60px; max-width: 150px; margin-bottom: 8px; }
+    .company-name { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+    .company-info { font-size: 11px; color: #4b5563; line-height: 1.5; }
+    .company-right { text-align: right; flex-shrink: 0; }
+    .doc-title { font-size: 20px; font-weight: 700; color: #2563eb; margin-bottom: 4px; }
+    .doc-number { font-size: 13px; color: #4b5563; margin-bottom: 2px; }
+    .doc-date { font-size: 12px; color: #6b7280; }
+
+    .status-badge {
+      display: inline-block; padding: 3px 10px; border-radius: 999px;
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+      margin-top: 6px;
+    }
+
+    .info-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .info-block {
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+    .info-block-title {
+      font-size: 10px; font-weight: 700; color: #6b7280;
+      text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px;
+    }
+    .info-block-name { font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+    .info-block-detail { font-size: 11px; color: #4b5563; line-height: 1.6; }
+
+    .items-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 16px;
+      font-size: 11px;
+    }
+    .items-table thead { background: #f3f4f6; }
+    .items-table th {
+      padding: 7px 8px; text-align: left; font-weight: 600;
+      font-size: 10px; color: #374151; border-bottom: 2px solid #d1d5db;
+      text-transform: uppercase; letter-spacing: 0.3px;
+    }
+    .items-table th.num { text-align: right; }
+    .items-table td { padding: 7px 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+    .items-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .items-table tbody tr:last-child td { border-bottom: 1px solid #d1d5db; }
+    .items-table tfoot td { padding: 8px; font-weight: 600; }
+    .items-table tfoot td.label { text-align: right; color: #374151; }
+    .items-table tfoot td.value { text-align: right; font-variant-numeric: tabular-nums; }
+    .items-table tfoot tr.grand td { background: #eff6ff; font-size: 13px; color: #1e40af; }
+
+    .note-box {
+      border: 1px solid #e5e7eb; border-radius: 6px;
+      padding: 8px 10px; margin-bottom: 10px; font-size: 11px;
+      background: #f9fafb; line-height: 1.6;
+    }
+    .note-box b { color: #374151; }
+    .note-warn { background: #fef3c7; border-color: #fcd34d; }
+    .note-danger { background: #fee2e2; border-color: #fca5a5; }
+
+    .audit-trail {
+      display: grid; grid-template-columns: 1fr 1fr;
+      gap: 12px; border: 1px solid #e5e7eb; border-radius: 6px;
+      padding: 10px 12px; margin-bottom: 10px;
+    }
+    .audit-trail .row { font-size: 11px; color: #4b5563; line-height: 1.7; }
+    .audit-trail .row b { color: #1a1a1a; }
+
+    .signatures {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 30px;
+      margin-top: 34px;
+    }
+    .sig-box { text-align: center; }
+    .sig-label { font-size: 11px; color: #6b7280; margin-bottom: 56px; }
+    .sig-name { font-size: 11px; font-weight: 600; color: #1a1a1a; }
+    .sig-line { border-top: 1px solid #374151; padding-top: 6px; font-size: 10px; color: #4b5563; }
+
+    .footer-notes {
+      margin-top: 24px;
+      padding-top: 12px;
+      border-top: 1px dashed #d1d5db;
+      font-size: 10px;
+      color: #6b7280;
+      font-style: italic;
+    }
+    .printed-at { margin-top: 8px; font-size: 9px; color: #9ca3af; text-align: right; }
+
+    .loading, .error { text-align: center; padding: 60px 20px; font-size: 14px; color: #6b7280; }
+    .error { color: #b91c1c; }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .toolbar { display: none; }
+      .paper { box-shadow: none; margin: 0; padding: 0; max-width: 100%; min-height: auto; }
+      .items-table tr { page-break-inside: avoid; }
+      .signatures { page-break-inside: avoid; }
+      @page { size: A4; margin: 15mm; }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="toolbar">
+    <button class="btn-close" onclick="window.close()">Tutup</button>
+    <button class="btn-print" onclick="window.print()">🖨 Cetak / Save PDF</button>
+  </div>
+
+  <div class="paper" id="paper">
+    <div class="loading">Memuat data Payment Request...</div>
+  </div>
+
+  <script type="module">
+    // js inline — halaman cetak Payment Request (A4)
+    // Data diambil lewat RPC get_payment_request (data layer), bukan query langsung.
+    import { requireAuth } from './js/auth.js';
+    import { getCompanyProfile } from './js/company.js';
+    import { getPaymentRequest } from './js/payment-request.js';
+
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+
+    function fmtNum(n, maxDec = 2) {
+      if (n === null || n === undefined || n === '') return '—';
+      const v = Number(n);
+      if (isNaN(v)) return '—';
+      return v.toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: maxDec });
+    }
+    function fmtMoney(n) {
+      if (n === null || n === undefined || n === '') return '—';
+      return 'Rp ' + fmtNum(n);
+    }
+    function fmtDate(d) {
+      if (!d) return '—';
+      const dt = new Date(String(d).slice(0, 10) + 'T00:00:00');
+      if (isNaN(dt)) return String(d);
+      return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+    }
+    function fmtDateShort(d) {
+      if (!d) return '';
+      const dt = new Date(String(d).slice(0, 10) + 'T00:00:00');
+      if (isNaN(dt)) return String(d);
+      return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+    }
+    function fmtDateTime(ts) {
+      if (!ts) return '';
+      const dt = new Date(ts);
+      if (isNaN(dt)) return String(ts);
+      return dt.toLocaleString('id-ID', {
+        day: '2-digit', month: 'short', year: 'numeric',
+        hour: '2-digit', minute: '2-digit'
+      });
+    }
+
+    const STATUS = {
+      draft:     { label: 'Draft', bg: '#e5e7eb', color: '#374151' },
+      submitted: { label: 'Menunggu Persetujuan', bg: '#fef3c7', color: '#92400e' },
+      approved:  { label: 'Disetujui', bg: '#dbeafe', color: '#1e40af' },
+      executed:  { label: 'Sudah Dibayar / Dijurnal', bg: '#d1fae5', color: '#065f46' },
+      cancelled: { label: 'Dibatalkan', bg: '#fee2e2', color: '#991b1b' }
+    };
+    function statusBadge(s) {
+      const m = STATUS[s] || { label: s || '—', bg: '#f3f4f6', color: '#6b7280' };
+      return `<span class="status-badge" style="background:${m.bg};color:${m.color};">${esc(m.label)}</span>`;
+    }
+
+    // ============================================================
+    // RENDER DOKUMEN
+    // ============================================================
+    function renderPR(detail, company) {
+      const h = detail.header || {};
+      const lines = Array.isArray(detail.lines) ? detail.lines : [];
+      const sum = detail.summary || {};
+      const total = Number(sum.total_amount ?? h.total_amount ?? 0);
+      const hasFx = lines.some(l => String(l.currency_code || 'IDR').trim().toUpperCase() !== 'IDR');
+      const srcCur = String(h.source_currency || 'IDR').trim().toUpperCase();
+      const srcRate = Number(h.source_rate || 1);
+      const balance = Number(h.source_balance ?? sum.source_balance ?? 0);
+
+      const companyHtml = `
+        <div class="company-header">
+          <div class="company-left">
+            ${company.logo_url ? `<img src="${esc(company.logo_url)}" alt="Logo" class="company-logo">` : ''}
+            <div class="company-name">${esc(company.name || 'Perusahaan')}</div>
+            <div class="company-info">
+              ${company.address ? esc(company.address) + '<br>' : ''}
+              ${company.phone ? 'Telp: ' + esc(company.phone) : ''}${company.phone && company.email ? ' · ' : ''}${company.email ? 'Email: ' + esc(company.email) : ''}
+              ${company.website ? '<br>' + esc(company.website) : ''}
+              ${company.tax_id ? '<br>NPWP: ' + esc(company.tax_id) : ''}
+            </div>
+          </div>
+          <div class="company-right">
+            <div class="doc-title">PAYMENT REQUEST</div>
+            <div class="doc-number"><b>${esc(h.pr_no || '—')}</b></div>
+            <div class="doc-date">Tanggal: ${fmtDate(h.pr_date)}</div>
+            ${statusBadge(h.status)}
+          </div>
+        </div>`;
+
+      const infoHtml = `
+        <div class="info-grid">
+          <div class="info-block">
+            <div class="info-block-title">Dibayarkan Kepada</div>
+            <div class="info-block-name">${esc(h.payee || '—')}</div>
+            <div class="info-block-detail">
+              ${h.category ? 'Kategori: <b>' + esc(h.category) + '</b><br>' : ''}
+              ${h.needed_date ? 'Dibutuhkan tanggal: <b>' + fmtDate(h.needed_date) + '</b><br>' : ''}
+              Jumlah baris: <b>${fmtNum(sum.line_count ?? h.line_count ?? lines.length, 0)}</b>
+            </div>
+          </div>
+          <div class="info-block">
+            <div class="info-block-title">Sumber Dana</div>
+            <div class="info-block-name">${esc(h.source_account_code || '—')} — ${esc(h.source_account_name || '')}</div>
+            <div class="info-block-detail">
+              Mata uang: <b>${esc(srcCur)}</b>${srcCur !== 'IDR' ? ' @ kurs <b>' + fmtNum(srcRate) + '</b>' : ''}<br>
+              Saldo buku: <b>${fmtMoney(balance)}</b><br>
+              Total diminta: <b>${fmtMoney(total)}</b>
+            </div>
+          </div>
+        </div>`;
+
+      const rowsHtml = lines.length
+        ? lines.map((l, i) => `
+            <tr>
+              <td>${fmtNum(l.line_no ?? (i + 1), 0)}</td>
+              <td>${esc(l.account_code || '')}${l.account_name ? '<br><span style="color:#6b7280;">' + esc(l.account_name) + '</span>' : ''}</td>
+              <td>${esc(l.description || '—')}</td>
+              <td>${esc(l.partner_name || '—')}</td>
+              <td>${esc(String(l.currency_code || 'IDR').trim().toUpperCase())}</td>
+              ${hasFx ? `<td class="num">${fmtNum(l.exchange_rate)}</td>` : ''}
+              <td class="num">${fmtNum(l.amount)}</td>
+              <td class="num">${fmtNum(l.amount_idr)}</td>
+            </tr>`).join('')
+        : `<tr><td colspan="${hasFx ? 8 : 7}" style="text-align:center;color:#6b7280;">Tidak ada rincian.</td></tr>`;
+
+      const tableHtml = `
+        <table class="items-table">
+          <thead>
+            <tr>
+              <th style="width:28px;">No</th>
+              <th>Akun</th>
+              <th>Keterangan</th>
+              <th>Penerima / Partner</th>
+              <th style="width:48px;">Valas</th>
+              ${hasFx ? '<th class="num" style="width:60px;">Kurs</th>' : ''}
+              <th class="num" style="width:80px;">Jumlah</th>
+              <th class="num" style="width:90px;">Jumlah (Rp)</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+          <tfoot>
+            <tr class="grand">
+              <td class="label" colspan="${hasFx ? 7 : 6}">TOTAL</td>
+              <td class="value">${fmtMoney(total)}</td>
+            </tr>
+          </tfoot>
+        </table>`;
+
+      const notesHtml = [];
+      if (h.notes) {
+        notesHtml.push(`<div class="note-box"><b>Catatan pemohon:</b><br>${esc(h.notes)}</div>`);
+      }
+      if (h.review_note) {
+        notesHtml.push(`<div class="note-box"><b>Catatan persetujuan:</b><br>${esc(h.review_note)}</div>`);
+      }
+      if (h.status === 'cancelled') {
+        notesHtml.push(`<div class="note-box note-danger"><b>Alasan pembatalan:</b><br>${esc(h.cancel_reason || '—')}</div>`);
+      }
+      if (['draft', 'submitted', 'approved'].includes(h.status) && total > balance) {
+        notesHtml.push(`<div class="note-box note-warn"><b>Perhatian:</b> saldo akun sumber (${fmtMoney(balance)}) lebih kecil dari total permintaan (${fmtMoney(total)}).</div>`);
+      }
+
+      const trailHtml = `
+        <div class="audit-trail">
+          <div class="row">
+            <b>Dibuat oleh:</b> ${esc(h.created_by_name || '—')}<br>
+            <span style="color:#6b7280;">${fmtDateTime(h.created_at) || '—'}</span><br>
+            <b>Diajukan oleh:</b> ${esc(h.submitted_by_name || '—')}<br>
+            <span style="color:#6b7280;">${fmtDateTime(h.submitted_at) || '—'}</span>
+          </div>
+          <div class="row">
+            <b>Disetujui oleh:</b> ${esc(h.approved_by_name || '—')}<br>
+            <span style="color:#6b7280;">${fmtDateTime(h.approved_at) || '—'}</span><br>
+            <b>Dieksekusi oleh:</b> ${esc(h.executed_by_name || '—')}<br>
+            <span style="color:#6b7280;">${fmtDateTime(h.executed_at) || '—'}</span>
+            ${h.cancelled_at ? `<br><b>Dibatalkan oleh:</b> ${esc(h.cancelled_by_name || '—')}<br><span style="color:#6b7280;">${fmtDateTime(h.cancelled_at)}</span>` : ''}
+          </div>
+        </div>
+        ${h.journal_no ? `<div class="note-box"><b>Jurnal terbentuk:</b> ${esc(h.journal_no)}${h.reversal_journal_id ? ' — sudah di-unpost (jurnal reversal id ' + esc(h.reversal_journal_id) + ')' : ''}</div>` : ''}`;
+
+      const signaturesHtml = `
+        <div class="signatures">
+          <div class="sig-box">
+            <div class="sig-label">Dibuat oleh,</div>
+            <div class="sig-name">${esc(h.created_by_name || '&nbsp;')}</div>
+            <div class="sig-line">Tanggal: ${h.created_at ? fmtDateShort(h.created_at) : '…… / …… / ……'}</div>
+          </div>
+          <div class="sig-box">
+            <div class="sig-label">Disetujui oleh,</div>
+            <div class="sig-name">${esc(h.approved_by_name || '&nbsp;')}</div>
+            <div class="sig-line">Tanggal: ${h.approved_at ? fmtDateShort(h.approved_at) : '…… / …… / ……'}</div>
+          </div>
+          <div class="sig-box">
+            <div class="sig-label">Diterima &amp; dibayar oleh,</div>
+            <div class="sig-name">${esc(h.executed_by_name || '&nbsp;')}</div>
+            <div class="sig-line">Tanggal: ${h.executed_at ? fmtDateShort(h.executed_at) : '…… / …… / ……'}</div>
+          </div>
+        </div>`;
+
+      const footerHtml = `
+        ${company.notes ? `<div class="footer-notes">${esc(company.notes)}</div>` : ''}
+        <div class="printed-at">Dicetak ${fmtDateTime(new Date().toISOString())} · Sanno Accounting</div>`;
+
+      return companyHtml + infoHtml + tableHtml + notesHtml.join('') + trailHtml + signaturesHtml + footerHtml;
+    }
+
+
+
+    (async () => {
+      const paper = document.getElementById('paper');
+      try {
+        const user = await requireAuth();
+        if (!user) return;
+
+        const params = new URLSearchParams(window.location.search);
+        const id = Number(params.get('id'));
+        if (!id) throw new Error('Parameter ?id= tidak ada di URL.');
+
+        const [detail, company] = await Promise.all([
+          getPaymentRequest(id),
+          getCompanyProfile().catch(() => null)
+        ]);
+        if (!detail || !detail.header) throw new Error('Data payment request tidak ditemukan.');
+
+        paper.innerHTML = renderPR(detail, company || {});
+        document.title = `${detail.header.pr_no || 'Payment Request'} — ${(company && company.name) || 'Sanno Accounting'}`;
+      } catch (err) {
+        console.error('[payment-request-print]', err);
+        paper.innerHTML = `<div class="error">Gagal memuat data Payment Request.<br>${esc(err.message || err)}</div>`;
+      }
+    })();
+  </script>
+</body>
+</html>
