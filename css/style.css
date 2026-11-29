@@ -67,6 +67,17 @@ body {
 .form-row select:focus {
   border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,0.1);
 }
+
+/* Input/select ringkas di luar .form-row (filter, toolbar tabel).
+   Dipakai antara lain tab Price List & Katalog Sales di inventory.html. */
+.input {
+  padding: 8px 12px; font-size: 14px; color: #1a1a1a;
+  border: 1px solid #d0d5dd; border-radius: 8px; outline: none;
+  background: #fff;
+}
+.input:focus {
+  border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,0.1);
+}
 .form-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 
 /* Tabel */
