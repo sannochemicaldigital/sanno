@@ -82,6 +82,44 @@ tbody tr:hover { background: #f9fafb; }
 .row-clickable:focus { outline: 2px solid #93c5fd; outline-offset: -2px; }
 
 /* ---------------------------------------------------------------
+   Payment Request — tabel rincian FORM (payment-request.html #tblFormLines)
+   Kolom dipatok supaya satu baris muat penuh tanpa scroll ke samping:
+     Akun       : 110px  (50% dari 220px sebelumnya)
+     Kurs       :  55px  (50% dari 110px sebelumnya)
+     Keterangan : mengambil sisa lebar, minimal 198px (110% dari 180px)
+   `table-layout: fixed` wajib: tanpa itu lebar kolom Akun ditentukan oleh
+   <select> (selebar teks opsi akun terpanjang) dan kolom Kurs oleh lebar
+   default <input type="number">, sehingga keduanya tampak kelewat lebar.
+   --------------------------------------------------------------- */
+#tblFormLines { table-layout: fixed; }
+#tblFormLines th, #tblFormLines td { padding: 8px 6px; }
+#tblFormLines td input,
+#tblFormLines td select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 7px 6px;
+  font-size: 13px;
+  border: 1px solid #d0d5dd;
+  border-radius: 6px;
+  background: #fff;
+}
+#tblFormLines td input:focus,
+#tblFormLines td select:focus {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37,99,235,0.1);
+}
+#tblFormLines .line-rate,
+#tblFormLines .line-amount { text-align: right; }
+/* Kolom Kurs hanya 55px: sembunyikan spinner agar angka kurs tetap terbaca */
+#tblFormLines .line-rate::-webkit-outer-spin-button,
+#tblFormLines .line-rate::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+#tblFormLines .line-rate { -moz-appearance: textfield; appearance: textfield; }
+/* Tombol hapus baris jangan sampai melebarkan kolomnya */
+#tblFormLines .line-del { width: 100%; padding: 5px 6px; font-size: 12px; line-height: 1; }
+
+/* ---------------------------------------------------------------
    Kartu Stok (modal inventory.html)
    Header tabel di-freeze supaya nama kolom (Saldo/Harga/Total/…)
    tetap terlihat saat isi kartu di-scroll ke bawah.
