@@ -24,7 +24,7 @@ import {
   getExchangeRate
 } from './payment-request.js';
 
-const BUILD = 'v11.54.3';
+const BUILD = 'v11.54.4';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -33,6 +33,7 @@ const PAGE_SIZE = 100;
 const state = {
   perms: { view: false, create: false, approve: false, execute: false },
   userId: null,       // id user login — dipakai aturan maker-checker
+  isSuperadmin: false, // superadmin = akses penuh (SQL-v11.54.4)
   sources: [],
   accounts: [],
   currencies: [],
@@ -115,8 +116,10 @@ function statusBadge(status) {
   state.perms.approve = await hasPermission('finance.payment_request.approve');
   state.perms.execute = await hasPermission('finance.payment_request.execute');
   state.userId = user.id;
+  state.isSuperadmin = role === 'superadmin';   // SQL-v11.54.4: akses penuh
 
-  console.log('[payment-request-page] role', role, 'perms', state.perms);
+  console.log('[payment-request-page] role', role,
+              'superadmin', state.isSuperadmin, 'perms', state.perms);
 
   if (!state.perms.view) {
     toast('Anda tidak punya izin melihat payment request.', true);
@@ -652,6 +655,11 @@ function renderDetail() {
   if (h.status === 'submitted' && isOwnPR(h)) {
     note.push('PR ini Anda buat sendiri — menunggu persetujuan user lain (maker-checker: pembuat tidak boleh menyetujui PR sendiri).');
   }
+  if (state.isSuperadmin && h.journal_id) {
+    note.push('Superadmin: tombol Hapus (paksa) akan menghapus PR ini BESERTA jurnal ' +
+      (h.journal_no || '') + (h.reversal_journal_id ? ' dan jurnal reversal-nya' : '') +
+      ' dari buku besar — hanya untuk membersihkan data uji.');
+  }
   document.getElementById('detailNote').textContent = note.join(' ');
 
   renderActions();
@@ -675,7 +683,6 @@ function renderActions() {
   if (h.status === 'draft' && state.perms.create) {
     add('edit', 'Ubah', 'btn-secondary');
     add('submit', 'Submit', 'btn-primary');
-    add('delete', 'Hapus', 'btn-secondary');
   }
   if (h.status === 'submitted' && state.perms.approve && !isOwnPR(h)) {
     add('approve', 'Setujui', 'btn-primary');
@@ -691,8 +698,14 @@ function renderActions() {
     if (h.journal_id) add('view-journal', 'Lihat Jurnal', 'btn-secondary');
     if (state.perms.execute) add('unpost', 'Unpost (Reversal)', 'btn-secondary');
   }
-  if (h.status === 'cancelled' && state.perms.create) {
-    add('delete', 'Hapus', 'btn-secondary');
+  // Hapus: superadmin boleh semua status (SQL-v11.54.4 — jurnal ikut terhapus);
+  // role lain tetap hanya draft/cancelled tanpa jurnal (aturan DB v11.54).
+  if (state.perms.create) {
+    if (state.isSuperadmin) {
+      add('delete', h.journal_id ? 'Hapus (paksa)' : 'Hapus', 'btn-danger');
+    } else if (h.status === 'draft' || h.status === 'cancelled') {
+      add('delete', 'Hapus', 'btn-secondary');
+    }
   }
 
   bar.innerHTML = btns.join('');
@@ -778,9 +791,26 @@ async function onAction(act) {
     }
 
     if (act === 'delete') {
-      if (!confirm(`Hapus permanen ${h.pr_no}? Tindakan ini tidak bisa dibatalkan.`)) return;
-      await deletePaymentRequest(id);
-      toast(`${h.pr_no} dihapus.`);
+      const adaJurnal = !!h.journal_id;
+      if (adaJurnal) {
+        // Jalur hapus paksa: hanya superadmin (ditegakkan juga di DB v11.54.4).
+        if (!state.isSuperadmin) {
+          toast('PR ini sudah punya jurnal. Hanya superadmin yang boleh menghapus paksa.', true);
+          return;
+        }
+        if (!confirm(
+          `HAPUS PAKSA ${h.pr_no}?\n\n` +
+          `Jurnal ${h.journal_no || '(lihat detail)'}` +
+          (h.reversal_journal_id ? ' dan jurnal reversal-nya' : '') +
+          ` akan IKUT DIHAPUS dari buku besar.\n` +
+          `Tindakan ini tidak bisa dibatalkan.`)) return;
+        if (!confirm(`Konfirmasi terakhir: hapus ${h.pr_no} beserta jurnalnya?`)) return;
+      } else {
+        if (!confirm(`Hapus permanen ${h.pr_no}? Tindakan ini tidak bisa dibatalkan.`)) return;
+      }
+      const out = await deletePaymentRequest(id);
+      const jmlJurnal = Number(out && out.journals_deleted) || 0;
+      toast(`${h.pr_no} dihapus${jmlJurnal > 0 ? ` beserta ${jmlJurnal} jurnal` : ''}.`);
       state.currentId = null;
       state.detail = null;
       document.getElementById('previewCard').style.display = 'none';

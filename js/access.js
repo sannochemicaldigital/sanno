@@ -35,6 +35,9 @@ export async function getAccessMap() {
 export async function canAccess(page, role = null) {
   const r = role || await getCurrentRole();
   if (!r) return false;
+  // Superadmin = akses penuh ke SEMUA halaman, tanpa perlu baris page_access.
+  // Selaras dengan bypass role_permissions di SQL/SQL-v11.54.4-superadmin-full-access.sql.
+  if (r === 'superadmin') return true;
   const map = await getAccessMap();
   return map[page]?.has(r) === true;
 }
