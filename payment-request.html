@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Payment Request — Sanno Accounting</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>💸</text></svg>">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <h1>Payment Request</h1>
+      <button class="btn btn-danger" id="logoutBtn">Keluar</button>
+    </div>
+
+    <nav class="nav" id="mainNav"></nav>
+
+    <!-- ==================== DAFTAR PAYMENT REQUEST ==================== -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin:0;font-size:16px;">Daftar Payment Request</h3>
+          <p style="font-size:13px;color:#6b7280;margin:4px 0 0;">
+            Permintaan pembayaran: 1 akun sumber dana (kas/bank) + rincian
+            &ldquo;untuk apa&rdquo;. Eksekusi membuat jurnal <b>PRJ-YYYYMM-NNNN</b>.
+          </p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" id="btnNew" style="display:none;">
+            + Payment Request Baru
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnReloadTop"
+                  style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 12px;">
+        <input type="date" id="histFrom" title="Dari tanggal"
+               style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
+        <input type="date" id="histTo" title="Sampai tanggal"
+               style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
+        <select id="histStatus" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
+          <option value="">Semua status</option>
+          <option value="draft">Draft</option>
+          <option value="submitted">Submitted</option>
+          <option value="approved">Approved</option>
+          <option value="executed">Executed</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+        <input type="text" id="histQ" placeholder="Cari no. PR / penerima / kategori…"
+               style="flex:1;min-width:200px;padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
+        <button type="button" class="btn btn-secondary" id="btnReload"
+                style="padding:8px 14px;font-size:13px;">Terapkan</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>No. PR</th>
+              <th>Tanggal</th>
+              <th>Dibutuhkan</th>
+              <th>Status</th>
+              <th>Penerima</th>
+              <th>Kategori</th>
+              <th>Sumber Dana</th>
+              <th class="num">Total (Rp)</th>
+              <th>Jurnal</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyList"></tbody>
+        </table>
+      </div>
+      <div style="margin-top:12px;text-align:center;">
+        <button type="button" class="btn btn-secondary" id="btnMore"
+                style="display:none;padding:8px 16px;font-size:13px;">Muat lebih banyak</button>
+        <div id="listInfo" style="font-size:12px;color:#6b7280;margin-top:8px;"></div>
+      </div>
+    </div>
+
+    <!-- ==================== FORM (BUAT / EDIT DRAFT) ==================== -->
+    <div class="card" id="formCard" style="display:none;">
+      <h3 id="formTitle" style="margin:0 0 4px;font-size:16px;">Payment Request Baru</h3>
+      <p style="font-size:13px;color:#6b7280;margin:0 0 12px;">
+        Total dihitung dalam RUPIAH (jumlah baris &times; kurs baris). Kurs di sini
+        adalah kurs yang dipakai untuk pembukuan.
+      </p>
+
+      <form id="prForm">
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));">
+          <div class="form-row">
+            <label>Tanggal PR <span style="color:#dc2626;">*</span></label>
+            <input type="date" id="fPrDate" required>
+          </div>
+          <div class="form-row">
+            <label>Tanggal Dibutuhkan</label>
+            <input type="date" id="fNeededDate">
+          </div>
+          <div class="form-row">
+            <label>Akun Sumber Dana (kas/bank) <span style="color:#dc2626;">*</span></label>
+            <select id="fSourceAccount"></select>
+            <div id="fSourceBalance" style="font-size:12px;color:#6b7280;margin-top:4px;"></div>
+          </div>
+          <div class="form-row">
+            <label>Mata Uang Sumber</label>
+            <select id="fSourceCurrency"></select>
+          </div>
+          <div class="form-row">
+            <label>Kurs Sumber (ke Rupiah)</label>
+            <input type="number" id="fSourceRate" step="0.000001" min="0.000001" value="1">
+            <div style="font-size:12px;color:#6b7280;margin-top:4px;">
+              IDR = 1. Untuk rekening valas, kredit jurnal = total &divide; kurs ini.
+            </div>
+          </div>
+          <div class="form-row">
+            <label>Dibayarkan Kepada</label>
+            <input type="text" id="fPayee" maxlength="150" placeholder="mis. PT PLN / nama vendor">
+          </div>
+          <div class="form-row">
+            <label>Kategori</label>
+            <input type="text" id="fCategory" maxlength="50" list="categoryList"
+                   placeholder="mis. Expense / Pindah Buku / Beli USD">
+            <datalist id="categoryList">
+              <option value="Expense"></option>
+              <option value="Pindah Buku"></option>
+              <option value="Beli USD"></option>
+              <option value="Bayar Pajak"></option>
+              <option value="Payroll"></option>
+              <option value="Lain-lain"></option>
+            </datalist>
+          </div>
+          <div class="form-row" style="grid-column: 1 / -1;">
+            <label>Keterangan</label>
+            <textarea id="fNotes" rows="2" maxlength="1000"
+                      placeholder="Keterangan tambahan (opsional)"></textarea>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0 8px;">
+          <label style="font-size:13px;font-weight:600;color:#374151;">Rincian (akun DEBIT — untuk apa uang dipakai)</label>
+          <button type="button" class="btn btn-secondary" id="btnAddLine"
+                  style="padding:4px 10px;font-size:12px;">+ Tambah Baris</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px;">#</th>
+                <th style="min-width:220px;">Akun</th>
+                <th style="min-width:180px;">Keterangan</th>
+                <th style="width:80px;">Cur</th>
+                <th class="num" style="width:110px;">Kurs</th>
+                <th class="num" style="width:140px;">Jumlah</th>
+                <th class="num" style="width:150px;">Jumlah (Rp)</th>
+                <th style="width:60px;">Hapus</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyFormLines"></tbody>
+            <tfoot id="tfootFormLines"></tfoot>
+          </table>
+        </div>
+
+        <div class="form-actions" style="margin-top:12px;">
+          <button type="submit" class="btn btn-primary" id="btnSave">Simpan Draft</button>
+          <button type="button" class="btn btn-secondary" id="btnCancelForm">Batal</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- ==================== DETAIL ==================== -->
+    <div class="card" id="detailCard" style="display:none;">
+      <div id="detailHeader" style="margin-bottom:12px;"></div>
+      <div id="actionBar" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px;">#</th>
+              <th>Akun</th>
+              <th>Keterangan</th>
+              <th>Partner</th>
+              <th>Cur</th>
+              <th class="num">Kurs</th>
+              <th class="num">Jumlah</th>
+              <th class="num">Jumlah (Rp)</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyLines"></tbody>
+          <tfoot id="tfootLines"></tfoot>
+        </table>
+      </div>
+      <p id="detailNote" style="font-size:12px;color:#6b7280;margin:10px 0 0;"></p>
+    </div>
+
+    <!-- ==================== PREVIEW EKSEKUSI (DRY RUN) ==================== -->
+    <div class="card" id="previewCard" style="display:none;border-left:4px solid #f59e0b;">
+      <h3 style="margin:0;font-size:16px;">Pratinjau Jurnal (Dry Run)</h3>
+      <p style="font-size:13px;color:#6b7280;margin:4px 0 12px;">
+        Belum ada yang diposting. Periksa baris jurnal di bawah, lalu klik
+        <b>Posting Sekarang</b> untuk membuat jurnal <b>PRJ-</b>.
+      </p>
+      <div id="previewMeta" style="font-size:13px;margin-bottom:10px;"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Akun</th>
+              <th>Keterangan</th>
+              <th class="num">Debit</th>
+              <th class="num">Kredit</th>
+              <th class="num">Debit (Rp)</th>
+              <th class="num">Kredit (Rp)</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyPreview"></tbody>
+        </table>
+      </div>
+      <div class="form-actions" style="margin-top:12px;">
+        <button type="button" class="btn btn-primary" id="btnConfirmExecute">Posting Sekarang</button>
+        <button type="button" class="btn btn-secondary" id="btnCancelPreview">Batal</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="./js/payment-request-page.js?v=11.54.0"></script>
+</body>
+</html>
