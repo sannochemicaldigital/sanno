@@ -37,6 +37,7 @@ const state = {
   userMap: new Map(),
   lineCount: 0,
   editingId: null,
+  editingNo: null,        // v11.58 — nomor jurnal yang sedang diedit (deteksi REC-*)
   // v11.34 — tautan dari halaman lain (Buku Besar)
   focusId: null,          // journals.id yang kartunya disorot
   cameFromLedger: false,  // ada ?back= -> form tidak auto-terbuka
@@ -564,6 +565,7 @@ function resetForm() {
   document.getElementById('rateRow').style.display = 'none';
   state.lineCount = 0;
   state.editingId = null;
+  state.editingNo = null;
   state.rateCache = {};
   document.getElementById('formTitle').textContent = 'Jurnal Baru';
   document.getElementById('saveBtn').textContent = 'Simpan Jurnal';
@@ -624,7 +626,13 @@ async function onSubmit(e) {
 
     if (isEditing) {
       await updateJournal(state.editingId, payload);
-      toast('✓ Jurnal berhasil diupdate');
+      // v11.58 — update_journal_with_lock ikut menyinkronkan riwayat pembayaran
+      // invoice (historical_invoice_payments) untuk jurnal penerimaan REC-*.
+      if (String(state.editingNo || '').startsWith('REC-')) {
+        toast('✓ Jurnal diupdate — riwayat pembayaran invoice ikut disinkronkan');
+      } else {
+        toast('✓ Jurnal berhasil diupdate');
+      }
     } else {
       const header = await createJournal(payload);
       toast(`✓ Jurnal ${header.journal_no} tersimpan`);
@@ -784,6 +792,7 @@ async function loadEdit(journalId) {
     if (!state.perms.edit) throw new Error('Tidak ada akses edit jurnal');
     const j = await getJournal(journalId);
     state.editingId = journalId;
+    state.editingNo = j.journal_no || null;
 
     const f = document.getElementById('form-journal');
     f.journal_date.value = j.journal_date;
@@ -814,7 +823,9 @@ async function loadEdit(journalId) {
     }
     recalcTotals();
 
-    document.getElementById('formTitle').textContent = `Edit Jurnal — ${j.journal_no}`;
+    document.getElementById('formTitle').textContent = j.journal_no && String(j.journal_no).startsWith('REC-')
+      ? `Edit Jurnal — ${j.journal_no} (penerimaan piutang: riwayat bayar invoice ikut diperbarui)`
+      : `Edit Jurnal — ${j.journal_no}`;
     document.getElementById('saveBtn').textContent = 'Update Jurnal';
     document.getElementById('cancelEditBtn').style.display = 'inline-block';
     f.scrollIntoView({ behavior: 'smooth' });
