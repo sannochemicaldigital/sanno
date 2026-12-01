@@ -257,12 +257,19 @@ function addLine(preset = null) {
   div.dataset.lineId = id;
   div.innerHTML = `
     <div class="lf lf-account"><label>Akun</label>
-      <select class="line-account" data-field="account_id" required>
-        <option value="">— pilih akun —</option>
-        ${state.accounts.map(a =>
-          `<option value="${a.id}">${esc(a.code)} — ${esc(a.name)}</option>`
-        ).join('')}
-      </select>
+      <div class="acc-box">
+        <select class="line-account" data-field="account_id" required>
+          <option value="">— pilih akun —</option>
+          ${state.accounts.map(a =>
+            `<option value="${a.id}">${esc(a.code)} — ${esc(a.name)}</option>`
+          ).join('')}
+        </select>
+        <button type="button" class="acc-chip" style="display:none;"></button>
+        <div class="acc-actions" style="display:none;">
+          <button type="button" class="acc-lock" title="Kunci lagi akun baris ini">🔒 Kunci</button>
+          <button type="button" class="acc-revert" title="Kembalikan ke akun asli jurnal">↺ Akun asli</button>
+        </div>
+      </div>
     </div>
     <div class="lf lf-partner"><label>Partner</label>
       <select class="line-partner" data-field="partner_id">
@@ -302,6 +309,14 @@ function addLine(preset = null) {
     div.remove();
     recalcTotals();
   });
+
+  // v11.67 — kunci akun. Chip akun menggantikan dropdown selama terkunci, jadi
+  // tidak mungkin lagi salah pilih akun karena dropdown ikut terbuka / scroll
+  // mouse. Ganti akun hanya lewat klik sadar pada chip lalu tombol Kunci /
+  // Akun asli.
+  div.querySelector('.acc-chip').addEventListener('click', () => setAccLocked(div, false));
+  div.querySelector('.acc-lock').addEventListener('click', () => setAccLocked(div, true));
+  div.querySelector('.acc-revert').addEventListener('click', () => restoreRowAccount(div));
 
   div.querySelectorAll('input').forEach(inp => {
     inp.addEventListener('input', () => {
@@ -351,10 +366,18 @@ function addLine(preset = null) {
       }
     }
     auditFxAccount(div);
+    renderAccState(div);
   });
 
   applyLineCurrency(div);
   if (preset) setLineValues(div, preset);
+  // v11.67 — baris yang dimuat dari jurnal yang sedang diedit: akun dikunci ke
+  // akun asli (nilai dari database), supaya tidak berubah tanpa disadari.
+  if (preset && preset.account_id && state.editingId !== null) {
+    div.dataset.accOrigId = String(preset.account_id);
+    div.dataset.accLocked = '1';
+  }
+  renderAccState(div);
   recalcTotals();
   return div;
 }
@@ -451,6 +474,105 @@ function setLineValues(div, v) {
   // v11.53 — keterangan baris ikut dimuat supaya tidak hilang saat Update.
   if (v.memo) div.querySelector('.line-memo').value = v.memo;
   auditFxAccount(div);
+}
+
+// ==== v11.67 — kunci akun pada Edit Jurnal ====
+// Masalah: dropdown akun mudah terbuka tanpa sengaja (klik / scroll mouse),
+// sehingga akun baris berubah dan user tidak yakin akun aslinya yang mana.
+// Solusi: baris hasil Edit Jurnal mengunci akun ke nilai dari database dan
+// hanya menampilkan chip teks. Mengganti akun harus lewat klik sadar pada chip,
+// dan opsi akun asli diberi tanda ★ di dalam dropdown.
+function accLabel(id) {
+  const a = state.accountsById[Number(id)];
+  return a ? `${a.code} — ${a.name}` : '';
+}
+
+function renderAccState(div) {
+  const sel    = div.querySelector('.line-account');
+  const chip   = div.querySelector('.acc-chip');
+  const acts   = div.querySelector('.acc-actions');
+  const revert = div.querySelector('.acc-revert');
+  if (!sel || !chip || !acts) return;
+
+  const origId = div.dataset.accOrigId || '';
+  if (!origId) {
+    // baris baru (bukan hasil edit) -> dropdown biasa, tanpa kunci
+    sel.style.display = '';
+    sel.disabled = false;
+    chip.style.display = 'none';
+    acts.style.display = 'none';
+    return;
+  }
+
+  const origLabel = accLabel(origId) || `akun #${origId}`;
+
+  // Tandai akun asli di daftar opsi supaya kelihatan saat dropdown dibuka
+  [...sel.options].forEach(o => { o.textContent = o.textContent.replace(/^★ /, ''); });
+  const origOpt = [...sel.options].find(o => o.value === String(origId));
+  if (origOpt) origOpt.textContent = '★ ' + origOpt.textContent;
+
+  const curId   = String(sel.value || '');
+  const changed = curId !== String(origId);
+  const locked  = div.dataset.accLocked === '1';
+
+  if (locked) {
+    sel.style.display = 'none';
+    sel.disabled = true;         // dropdown benar-benar tidak bisa dibuka
+    chip.style.display = '';
+    chip.classList.toggle('acc-chip-changed', changed);
+    chip.textContent = (changed ? (accLabel(curId) || '— akun belum dipilih —') : origLabel)
+      + (changed ? '  ✏️' : '  🔒');
+    chip.title = changed
+      ? `AKUN DIUBAH dari akun asli:\n${origLabel}\n\nKlik untuk mengganti lagi.`
+      : `Akun asli jurnal ini:\n${origLabel}\n\nKlik untuk mengganti akun baris ini.`;
+    acts.style.display = 'none';
+  } else {
+    sel.style.display = '';
+    sel.disabled = false;
+    sel.title = `Akun asli jurnal (★): ${origLabel}`;
+    chip.style.display = 'none';
+    acts.style.display = 'flex';
+    revert.style.display = changed ? '' : 'none';
+  }
+}
+
+function setAccLocked(div, locked) {
+  if (!div.dataset.accOrigId) return;
+  div.dataset.accLocked = locked ? '1' : '0';
+  renderAccState(div);
+}
+
+function restoreRowAccount(div) {
+  const origId = div.dataset.accOrigId;
+  if (!origId) return;
+  const sel = div.querySelector('.line-account');
+  if (String(sel.value) !== String(origId)) {
+    sel.value = String(origId);
+    sel.dispatchEvent(new Event('change'));
+  }
+  setAccLocked(div, true);
+}
+
+function restoreAllRowAccounts() {
+  document.querySelectorAll('#journalLines .line-row').forEach(r => restoreRowAccount(r));
+}
+
+// Daftar akun yang berbeda dari akun asli (dipakai untuk konfirmasi sebelum Update)
+function collectAccountChanges() {
+  const out = [];
+  document.querySelectorAll('#journalLines .line-row').forEach((r, i) => {
+    const origId = r.dataset.accOrigId;
+    if (!origId) return;
+    const nowId = r.querySelector('.line-account').value;
+    if (String(nowId) !== String(origId)) {
+      out.push({
+        row: i + 1,
+        from: accLabel(origId) || `akun #${origId}`,
+        to:   accLabel(nowId)  || '— kosong —'
+      });
+    }
+  });
+  return out;
 }
 
 function collectLines() {
@@ -604,6 +726,26 @@ async function onSubmit(e) {
       }
       if (l.currency_code !== BASE_CURRENCY && !(l.exchange_rate > 0)) {
         throw new Error(`Baris ${l._row}: kurs ${l.currency_code} belum diisi`);
+      }
+    }
+
+    // v11.67 — akun tidak boleh berubah tanpa disadari saat Update. Kalau ada
+    // baris yang akunnya berbeda dari akun asli (★), minta konfirmasi eksplisit.
+    if (isEditing) {
+      const accChanges = collectAccountChanges();
+      if (accChanges.length) {
+        const rincian = accChanges
+          .map(c => `• Baris ${c.row}: ${c.from}\n   → ${c.to}`)
+          .join('\n');
+        const lanjut = confirm(
+          `AKUN JURNAL DIUBAH:\n\n${rincian}\n\n` +
+          `Akun asli ditandai ★ di dropdown. Lanjutkan update jurnal?`
+        );
+        if (!lanjut) {
+          restoreAllRowAccounts();
+          toast('Update dibatalkan — akun dikembalikan ke akun asli');
+          return;
+        }
       }
     }
 
