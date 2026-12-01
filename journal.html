@@ -42,7 +42,10 @@
             <label style="font-size:13px;font-weight:500;">Baris Jurnal</label>
             <div style="font-size:11px;color:#6b7280;">
               Valuta &amp; kurs diisi <b>per baris</b> — boleh campur USD dan IDR dalam satu jurnal.
-              Kolom <b>Rupiah</b> = nominal &times; kurs (otomatis).
+              Kolom <b>Rupiah</b> = nominal &times; kurs (otomatis).<br>
+              Saat <b>mengedit</b> jurnal, akun tiap baris <b>terkunci</b> ke akun asli
+              (chip biru <b>🔒</b>) — klik chip hanya jika memang ingin mengganti akun.
+              Akun asli ditandai <b>★</b> di dalam dropdown.
             </div>
           </div>
           <button type="button" class="btn btn-secondary" id="addLineBtn">+ Tambah Baris</button>
@@ -93,6 +96,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/journal-form.js?v=11.66"></script>
+  <script type="module" src="./js/journal-form.js?v=11.67"></script>
 </body>
 </html>
