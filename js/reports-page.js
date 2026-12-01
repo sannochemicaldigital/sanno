@@ -22,8 +22,9 @@ const state = {
   lastData: null,
   perms: {},
   role: null,
-  // focusLine = line_id yang disorot saat kembali dari halaman Jurnal
-  bb: { code: null, list: null, data: null, focusLine: null }
+  // focusLine   = line_id yang disorot saat kembali dari halaman Jurnal
+  // restoreScroll = posisi gulir tabel yang dipulihkan setelah kembali (v11.68)
+  bb: { code: null, list: null, data: null, focusLine: null, restoreScroll: null }
 };
 
 // ============================================================
@@ -62,6 +63,51 @@ function tgl(s) {
 function periodLabel(from, to) {
   if (!from && !to) return 'Semua periode';
   return `${from || '...'} s/d ${to || '...'}`;
+}
+
+// ============================================================
+// SIMPAN / PULIHKAN STATE BUKU BESAR (v11.68)
+// ------------------------------------------------------------
+// Masalah: Buku Besar -> "Kelola" (Edit Jurnal) -> "← Kembali" membuat user
+// harus memilih ulang akun & mengisi ulang rentang tanggal, dan posisi gulir
+// tabel (bisa ribuan baris) kembali ke atas.
+// Solusi dua lapis:
+//   1. URL (lihat ledgerBackUrl): tab, akun, from, to, line -> dipakai saat
+//      tombol "← Kembali" diklik.
+//   2. sessionStorage: akun + periode + posisi gulir + baris fokus. Ini yang
+//      menutup jalur lain: tombol Back browser, reload halaman, atau masuk
+//      lewat menu navigasi. Data berlaku per tab browser dan kedaluwarsa 12 jam.
+// ============================================================
+const BB_STATE_KEY = 'sanno.reports.bb';
+const BB_STATE_TTL = 12 * 60 * 60 * 1000;   // 12 jam
+
+function saveBbState() {
+  try {
+    const wrap = document.querySelector('#tab-bb .ledger-scroll');
+    sessionStorage.setItem(BB_STATE_KEY, JSON.stringify({
+      tab: 'bb',
+      code: state.bb.code || null,
+      from: state.from || null,
+      to: state.to || null,
+      focusLine: state.bb.focusLine || null,
+      scrollTop: wrap ? Math.round(wrap.scrollTop) : 0,
+      ts: Date.now()
+    }));
+  } catch (e) {
+    // sessionStorage diblokir/penuh -> abaikan; state lewat URL tetap jalan
+  }
+}
+
+function loadBbState() {
+  try {
+    const raw = sessionStorage.getItem(BB_STATE_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (!s || !s.ts || (Date.now() - Number(s.ts)) > BB_STATE_TTL) return null;
+    return s;
+  } catch (e) {
+    return null;
+  }
 }
 
 // ============================================================
@@ -144,25 +190,58 @@ function periodLabel(from, to) {
 
   // Buka tab / akun tertentu dari URL
   // contoh (dari Dashboard): reports.html?tab=bb&akun=1-1120
+  // contoh (kembali dari Jurnal): reports.html?tab=bb&akun=9-9999&from=..&to=..&line=..
   const urlParams = new URLSearchParams(location.search);
   const wantTab  = urlParams.get('tab');
   const wantAkun = urlParams.get('akun');
-  const wantFrom = urlParams.get('from');
-  const wantTo   = urlParams.get('to');
+  // v11.68 — pakai has(): "?from=&to=" (kosong) berarti user memilih "Semua
+  // periode" dan itu HARUS dihormati. Dulu nilai kosong dianggap "tidak ada
+  // parameter", sehingga setelah kembali dari halaman Jurnal rentang tanggal
+  // jatuh ke default bulan berjalan dan user harus mengisinya ulang.
+  const wantFrom = urlParams.has('from') ? (urlParams.get('from') || '') : null;
+  const wantTo   = urlParams.has('to')   ? (urlParams.get('to')   || '') : null;
   // line = line_id jurnal yang terakhir dibuka (dari tombol Kelola) supaya
   // saat kembali baris tersebut bisa disorot & di-scroll.
   const wantLine = Number(urlParams.get('line') || 0);
-  if (wantFrom) {
+  if (wantFrom !== null) {
     document.getElementById('filterFrom').value = wantFrom;
-    state.from = wantFrom;
+    state.from = wantFrom || null;
   }
-  if (wantTo) {
+  if (wantTo !== null) {
     document.getElementById('filterTo').value = wantTo;
-    state.to = wantTo;
+    state.to = wantTo || null;
   }
   if (wantTab && tabPerms[wantTab]) firstAllowed = wantTab;
   state.bb.code = wantAkun || null;
   state.bb.focusLine = wantLine > 0 ? wantLine : null;
+  state.bb.restoreScroll = null;
+
+  // v11.68 — pulihkan tampilan terakhir Buku Besar. Menutup semua jalur
+  // kembali: tombol "← Kembali", tombol Back browser, reload, menu navigasi.
+  const savedBb = loadBbState();
+  if (savedBb) {
+    const sameView = !!savedBb.code
+      && savedBb.code === state.bb.code
+      && (savedBb.from || null) === (state.from || null)
+      && (savedBb.to || null) === (state.to || null);
+
+    if (!wantTab && !wantAkun && savedBb.code && tabPerms.bb
+      && /(journal|reports)\.html/i.test(String(document.referrer || ''))) {
+      // Dibuka tanpa petunjuk state, tetapi memang kembali dari halaman Jurnal
+      // atau dari halaman ini sendiri (Back browser / reload) -> kembali ke
+      // akun & periode yang terakhir diperiksa, lengkap dengan gulirnya.
+      document.getElementById('filterFrom').value = savedBb.from || '';
+      document.getElementById('filterTo').value   = savedBb.to || '';
+      state.from = savedBb.from || null;
+      state.to   = savedBb.to   || null;
+      state.bb.code = savedBb.code || null;
+      state.bb.restoreScroll = { scrollTop: savedBb.scrollTop || 0 };
+      firstAllowed = 'bb';
+    } else if (sameView && !state.bb.focusLine) {
+      // Akun & periode sama (kembali dari Jurnal) -> hanya gulir yang dipulihkan.
+      state.bb.restoreScroll = { scrollTop: savedBb.scrollTop || 0 };
+    }
+  }
 
   // Aktifkan tab pertama yang berhak
   if (firstAllowed) {
@@ -175,6 +254,9 @@ function periodLabel(from, to) {
 
   document.querySelectorAll('.tabs button').forEach(btn => {
     btn.addEventListener('click', () => {
+      // v11.68 — simpan tampilan Buku Besar (akun, periode, posisi gulir)
+      // sebelum pindah tab, supaya saat kembali ke tab ini semuanya utuh.
+      if (state.activeTab === 'bb' && state.bb.code) saveBbState();
       document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       state.activeTab = btn.dataset.tab;
@@ -183,6 +265,22 @@ function periodLabel(from, to) {
       loadActive();
     });
   });
+
+  // v11.68 — posisi gulir tabel ikut disimpan saat halaman ditinggalkan
+  // (mis. buka jurnal dari tombol Kelola, klik menu, tutup tab).
+  window.addEventListener('pagehide', () => {
+    if (state.activeTab === 'bb' && state.bb.code) saveBbState();
+  });
+  // Gulir tabel = perubahan state; simpan dengan throttle 400 ms supaya saat
+  // ditinggalkan posisi terakhir selalu yang tersimpan (bukan posisi awal).
+  const bbWrap = document.querySelector('#tab-bb .ledger-scroll');
+  if (bbWrap) {
+    let bbScrollTimer = null;
+    bbWrap.addEventListener('scroll', () => {
+      if (bbScrollTimer) return;
+      bbScrollTimer = setTimeout(() => { bbScrollTimer = null; saveBbState(); }, 400);
+    });
+  }
 
   document.getElementById('applyFilter').addEventListener('click', () => {
     state.from = document.getElementById('filterFrom').value || null;
@@ -289,8 +387,10 @@ function ledgerBackUrl(code, lineId = null) {
   const p = new URLSearchParams();
   p.set('tab', 'bb');
   if (code) p.set('akun', code);
-  if (state.from) p.set('from', state.from);
-  if (state.to) p.set('to', state.to);
+  // v11.68 — from/to dikirim walau kosong ("" = Semua periode). Tanpa ini,
+  // kembali dari halaman Jurnal mengembalikan filter ke default bulan berjalan.
+  p.set('from', state.from || '');
+  p.set('to', state.to || '');
   if (lineId) p.set('line', lineId);
   return './reports.html?' + p.toString();
 }
@@ -481,7 +581,9 @@ async function loadLedger() {
       if (showActions) {
         tds.push(`<td class="col-act" data-label="Aksi">${ledgerActionButtons(r, code)}</td>`);
       }
-      const focusCls = r.line_id === state.bb.focusLine ? ' class="row-focus"' : '';
+      // v11.68 — line_id dari RPC bisa berupa string; bandingkan sebagai angka
+      // supaya baris fokus benar-benar tersorot setelah kembali dari Jurnal.
+      const focusCls = Number(r.line_id) === Number(state.bb.focusLine) ? ' class="row-focus"' : '';
       return `<tr${focusCls}>${tds.join('')}</tr>`;
     }).join('') || `<tr><td colspan="${cols.length + (showActions ? 1 : 0)}" style="text-align:center;color:#9ca3af;">`
       + 'Tidak ada mutasi pada periode ini</td></tr>';
@@ -512,6 +614,9 @@ async function loadLedger() {
           ? ' Tombol <b>Hapus</b> = hapus permanen (khusus superadmin).'
           : '');
     }
+    // v11.68 — jelaskan bahwa konteks pemeriksaan tidak hilang saat bolak-balik.
+    note.innerHTML += '<br>Akun, rentang tanggal, dan posisi gulir tabel <b>dipulihkan otomatis</b> '
+      + 'saat kembali dari halaman Jurnal (tombol ← Kembali maupun tombol Back browser).';
 
     // Hapus cepat (superadmin) — listener dipasang ulang setiap render.
     tbody.querySelectorAll('[data-quick-delete]').forEach(btn => {
@@ -523,7 +628,17 @@ async function loadLedger() {
     const focusRow = tbody.querySelector('tr.row-focus');
     if (focusRow) {
       setTimeout(() => focusRow.scrollIntoView({ block: 'center', behavior: 'smooth' }), 80);
+    } else if (state.bb.restoreScroll) {
+      // v11.68 — tidak ada baris fokus: pulihkan posisi gulir tabel yang
+      // terakhir dilihat (mis. kembali lewat tombol Back browser / reload).
+      const wrap = document.querySelector('#tab-bb .ledger-scroll');
+      const top = state.bb.restoreScroll.scrollTop || 0;
+      state.bb.restoreScroll = null;
+      if (wrap && top > 0) wrap.scrollTop = top;
     }
+    // Simpan state tampilan ini (akun, periode, gulir) supaya kembali ke sini
+    // terasa sama persis.
+    saveBbState();
   } catch (err) {
     thead.innerHTML = '';
     tbody.innerHTML = `<tr><td style="color:#b91c1c;">${esc(err.message)}</td></tr>`;

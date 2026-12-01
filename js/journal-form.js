@@ -15,6 +15,10 @@ import { supabase } from './supabase-client.js';
 
 const BASE_CURRENCY = 'IDR';
 
+// v11.68 — tombol "← Kembali" dari Buku Besar: URL + masa berlakunya.
+const BACK_URL_KEY = 'sanno.journal.backUrl';
+const BACK_URL_TTL = 30 * 60 * 1000;   // 30 menit
+
 // Deteksi valuta dari NAMA akun ("Bank CIMB USD", "Piutang Dagang USD", ...).
 // CATATAN PENTING: accounts.is_fx_monetary TIDAK dipakai sebagai penanda akun
 // valas, karena SQL-v10.1 menandai SEMUA akun moneter = true — termasuk bank
@@ -154,10 +158,15 @@ function currencyOptions(selected = BASE_CURRENCY) {
   }
   state.focusId = deepId > 0 ? deepId : null;
   state.cameFromLedger = !!backUrl;
+  // v11.68 — tombol "← Kembali" selalu tersedia bila halaman ini dibuka dari
+  // Buku Besar. URL kembali disimpan (30 menit) supaya tombolnya tidak hilang
+  // saat parameter ?back= terlewat (reload, dibuka dari riwayat, dsb).
   if (backUrl) {
-    const backBtn = document.getElementById('backBtn');
-    backBtn.href = backUrl;
-    backBtn.style.display = 'inline-block';
+    saveBackUrl(backUrl);
+    showBackButton(backUrl);
+  } else {
+    const savedBack = readSavedBackUrl();
+    if (savedBack) showBackButton(savedBack);
   }
   document.getElementById('journalSearchBtn').addEventListener('click', onJournalSearch);
   document.getElementById('journalResetBtn').addEventListener('click', onJournalSearchReset);
@@ -808,6 +817,45 @@ function onJournalSearchReset() {
   state.journalFrom = '';
   state.journalTo = '';
   renderJournals();
+}
+
+// ============================================================
+// TOMBOL "← KEMBALI" (v11.68)
+// ------------------------------------------------------------
+// Buku Besar (reports-page.js) mengirim journal.html?id=..&q=..&back=<url>
+// dengan back = reports.html?tab=bb&akun=..&from=..&to=..&line=..
+// URL itu juga disimpan di sessionStorage supaya tombol Kembali tetap muncul
+// walau parameter hilang (reload / dibuka dari riwayat), dan hanya dipakai
+// bila halaman ini memang dibuka dari halaman laporan (document.referrer).
+// Kunci & TTL: BACK_URL_KEY / BACK_URL_TTL di bagian atas file.
+// ============================================================
+function showBackButton(url) {
+  const btn = document.getElementById('backBtn');
+  if (!btn || !url) return;
+  btn.href = url;
+  btn.style.display = 'inline-block';
+}
+
+function saveBackUrl(url) {
+  try {
+    sessionStorage.setItem(BACK_URL_KEY, JSON.stringify({ url, ts: Date.now() }));
+  } catch (e) {
+    // sessionStorage diblokir/penuh -> tombol Kembali tetap jalan lewat ?back=
+  }
+}
+
+function readSavedBackUrl() {
+  try {
+    if (!/reports\.html/i.test(String(document.referrer || ''))) return '';
+    const raw = sessionStorage.getItem(BACK_URL_KEY);
+    if (!raw) return '';
+    const s = JSON.parse(raw);
+    if (!s || !s.url || !s.ts) return '';
+    if ((Date.now() - Number(s.ts)) > BACK_URL_TTL) return '';
+    return s.url;
+  } catch (e) {
+    return '';
+  }
 }
 
 // v11.34 — dipakai saat halaman dibuka dari Buku Besar (?back=...): gulir ke
