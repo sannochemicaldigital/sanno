@@ -1,17 +1,18 @@
 // js/piutang-page.js
 import { supabase } from './supabase-client.js';
 import { requireAuth, logout } from './auth.js';
-import { renderNav, requirePageAccess } from './access.js';
+import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
 import { agingPiutang } from './reports.js';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.54';
+const BUILD = 'v11.66';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — Simpan: add_sales_receipt_detail (memo: partner + no invoice) · Hapus: delete_sales_receipt' +
-  ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail');
+  ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail' +
+  ' · Detail invoice: kolom Jurnal pada riwayat pembayaran');
 
 // ============================================================
 // UTIL
@@ -105,6 +106,7 @@ const state = {
   canViewPayment: false,
   canCreatePayment: false,
   canDeletePayment: false,
+  canViewJournal: false,
   payFilters: { search: '', from: '', to: '' },
   payInvoicesCache: [],
   selectedInvoice: null,
@@ -465,10 +467,41 @@ async function openDetail(invoiceId) {
   // Section Pembayaran
   const { data: pays, error: e3 } = await supabase
     .from('historical_invoice_payments')
-    .select(`id, payment_date, amount_idr, amount_usd, exchange_rate_buy, method, reference_no, note, created_at, created_by, account:accounts(code, name)`)
+    .select(`id, payment_date, amount_idr, amount_usd, exchange_rate_buy, method, reference_no, note, journal_id, created_at, created_by, account:accounts(code, name)`)
     .eq('invoice_id', invoiceId)
     .order('payment_date', { ascending: true })
     .order('id', { ascending: true });
+
+  // v11.66 — nomor jurnal asli tiap pembayaran (REC-YYYYMM-NNNN / JV-*).
+  // Diambil terpisah dari tabel journals supaya jurnal yang sudah hilang tetap
+  // bisa ditandai (bukan tampak seperti pembayaran tanpa jurnal).
+  const jMap = new Map();
+  const jIds = [...new Set((pays || []).map(p => p.journal_id).filter(v => v != null))];
+  if (jIds.length) {
+    const { data: js, error: jErr } = await supabase
+      .from('journals')
+      .select('id, journal_no')
+      .in('id', jIds);
+    if (jErr) console.warn('openDetail/journals:', jErr);
+    (js || []).forEach(j => jMap.set(Number(j.id), j.journal_no));
+  }
+
+  // Sel "Jurnal": tautan bila jurnal ada & role boleh buka halaman Jurnal.
+  const jurnalCell = (p) => {
+    if (p.journal_id == null) {
+      return '<span style="color:#b45309;font-size:12px;">tanpa jurnal</span>';
+    }
+    const jn = jMap.get(Number(p.journal_id));
+    if (!jn) {
+      return `<span title="journal_id ${esc(p.journal_id)}" style="color:#b91c1c;font-size:12px;">jurnal hilang</span>`;
+    }
+    if (!state.canViewJournal) {
+      return `<span style="font-family:monospace;font-size:12px;">${esc(jn)}</span>`;
+    }
+    return `<a href="./journal.html?q=${encodeURIComponent(jn)}&id=${p.journal_id}&back=piutang.html"
+      title="Buka jurnal ${esc(jn)}"
+      style="font-family:monospace;font-size:12px;background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;text-decoration:none;">${esc(jn)}</a>`;
+  };
 
   if (!e3 && pays && pays.length) {
     paySection.style.display = 'block';
@@ -492,6 +525,7 @@ async function openDetail(invoiceId) {
         <td data-label="Rekening" style="font-size:12px;">${esc(p.account?.code || '')} ${esc(p.account?.name || '')}</td>
         <td data-label="Ref" style="font-size:12px;">${esc(p.reference_no || '')}</td>
         <td data-label="Catatan" style="font-size:12px;">${esc(p.note || '')}</td>
+        <td data-label="Jurnal">${jurnalCell(p)}</td>
         <td data-label="Oleh" style="font-size:11px;color:#6b7280;">${p.created_at ? new Date(p.created_at).toLocaleString('id-ID') : '—'}</td>
       </tr>
     `).join('');
@@ -504,13 +538,14 @@ async function openDetail(invoiceId) {
         <div><span style="color:#6b7280;">Manual:</span> ${fmt(totalManual)}</div>
         <div><span style="color:#6b7280;">Sisa:</span> <strong style="color:${(isUsd ? sisaUsd : sisa) > 0 ? '#dc2626' : '#059669'};">${isUsd ? 'USD ' + fmt(sisaUsd) : fmt(sisa)}</strong></div>
       </div>
+      <div style="margin-top:6px;font-size:12px;color:#6b7280;">Koreksi / hapus pembayaran dilakukan dari tab <b>Pembayaran</b>. JANGAN menghapus jurnal <b>REC-*</b> / <b>JV-*</b> di halaman Jurnal: hapus jurnal tidak ikut membatalkan pembayaran sehingga status invoice menjadi tidak sinkron.</div>
     `;
   } else if (pays && pays.length === 0) {
     const isUsd = String(inv.currency || 'IDR').toUpperCase() === 'USD';
     const partial = Number(inv.partial_payment_idr || 0);
     if (partial > 0 || isUsd) {
       paySection.style.display = 'block';
-      payBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;padding:8px;">Belum ada pembayaran manual (hanya titip Excel).</td></tr>';
+      payBody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#9ca3af;padding:8px;">Belum ada pembayaran manual (hanya titip Excel).</td></tr>';
       paySummary.innerHTML = `<div style="background:#f9fafb;padding:10px 12px;border-radius:8px;">
         <span style="color:#6b7280;">Excel (Titip):</span> <strong>${fmt(partial)}</strong> ·
         <span style="color:#6b7280;">Sisa:</span> <strong style="color:#dc2626;">${isUsd ? 'USD ' + fmt(Number(inv.subtotal || 0) - Number(inv.paid_usd || 0)) : fmt(Number(inv.total_idr||0) - partial)}</strong>
@@ -1224,6 +1259,9 @@ function bindFilters() {
   state.canViewPayment   = await hasPermission('historical.view');
   state.canCreatePayment = await hasPermission('historical.payment.create');
   state.canDeletePayment = await hasPermission('historical.payment.delete');
+  // v11.66 — tautan jurnal di detail pembayaran hanya untuk role yang boleh
+  // membuka halaman Jurnal (dicek lewat page_access, bukan tabel permissions).
+  state.canViewJournal   = await canAccess('journal');
 
   const tabPerms = {
     invoice: state.canViewInvoice,

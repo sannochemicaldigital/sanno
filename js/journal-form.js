@@ -1,6 +1,6 @@
 // js/journal-form.js
 import { requireAuth, logout } from './auth.js';
-import { renderNav, requirePageAccess } from './access.js';
+import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 import { listAccounts } from './accounts.js';
 import { listPartners } from './partners.js';
@@ -8,8 +8,8 @@ import { listItems } from './items.js';
 import {
   createJournal, listJournals, getRate,
   getJournal, updateJournal, reverseJournal, deleteJournal,
-  pickHeaderCurrency
-} from './journals.js?v=11.33';
+  pickHeaderCurrency, findPaymentJournalLinks
+} from './journals.js?v=11.66';
 import { getProfileDirectory } from './users.js';
 import { supabase } from './supabase-client.js';
 
@@ -724,6 +724,26 @@ async function renderJournals() {
       if (r.currency_code) s.curs.add(String(r.currency_code).trim());
     });
 
+    // v11.66 — tandai jurnal pembayaran hutang/piutang. Dihapus dari halaman ini
+    // TIDAK membatalkan pembayarannya (baris purchase_payments /
+    // historical_invoice_payments tetap ada), jadi tombol Hapus diganti tombol
+    // "Kelola di Hutang/Piutang" yang membuka tab pembayaran yang benar.
+    let payLinks = new Map();
+    try {
+      payLinks = await findPaymentJournalLinks(ids);
+    } catch (err) {
+      console.warn('[journal-form] findPaymentJournalLinks:', err.message || err);
+    }
+
+    // Halaman tujuan koreksi (Hutang / Piutang) hanya ditawarkan bila role ini
+    // memang boleh membukanya (page_access).
+    let canHutangPage = false, canPiutangPage = false;
+    if (payLinks.size) {
+      [canHutangPage, canPiutangPage] = await Promise.all([
+        canAccess('hutang'), canAccess('piutang')
+      ]);
+    }
+
     wrap.innerHTML = list.map(j => {
       const s = sumMap[j.id] || { d: 0, c: 0, curs: new Set() };
       const headCur = String(j.currency_code || 'IDR').trim();
@@ -731,15 +751,32 @@ async function renderJournals() {
       if (s.curs.size > 1) cur += ' · multi-valuta';
       const isReversed = j.reversed_by !== null;
       const isReversal = j.reversal_of !== null;
+      const payLink    = payLinks.get(Number(j.id));   // 'hutang' | 'piutang' | undefined
       const badge = isReversed
         ? `<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:4px;font-size:11px;margin-left:6px;">REVERSED</span>`
         : (isReversal
           ? `<span style="background:#dbeafe;color:#1e40af;padding:2px 8px;border-radius:4px;font-size:11px;margin-left:6px;">REVERSAL</span>`
           : '');
+      const payPageOk = payLink === 'hutang' ? canHutangPage
+                     : payLink === 'piutang' ? canPiutangPage
+                     : false;
+      const payBadge = payLink === 'hutang'
+        ? `<span style="background:#ede9fe;color:#5b21b6;padding:2px 8px;border-radius:4px;font-size:11px;margin-left:6px;">BAYAR HUTANG</span>`
+        : (payLink === 'piutang'
+          ? `<span style="background:#cffafe;color:#155e75;padding:2px 8px;border-radius:4px;font-size:11px;margin-left:6px;">BAYAR PIUTANG</span>`
+          : '');
+      const payNote = payLink
+        ? `<div style="margin-top:4px;font-size:12px;color:#92400e;">Jurnal pembayaran ${payLink === 'hutang' ? 'hutang' : 'piutang'} — ` +
+          `jangan dihapus di sini. Hapus/koreksi dari halaman ` +
+          `<b>${payLink === 'hutang' ? 'Hutang' : 'Piutang'}</b> (tab Pembayaran) supaya status invoice ikut dihitung ulang.` +
+          (payPageOk ? '' : ' Minta bantuan user yang punya akses halaman tersebut.') +
+          `</div>`
+        : '';
 
       const showEdit     = state.perms.edit     && !isReversed && !isReversal;
       const showReversal = state.perms.reversal && !isReversed && !isReversal;
-      const showDelete   = state.perms.delete   && !isReversal;
+      // Jurnal pembayaran: Hapus permanen ditiadakan (tidak menyinkronkan status).
+      const showDelete   = state.perms.delete   && !isReversal && !payLink;
 
       const buttons = [];
       if (showEdit) buttons.push(
@@ -750,6 +787,10 @@ async function renderJournals() {
       );
       if (showDelete) buttons.push(
         `<button class="btn btn-danger" style="padding:4px 10px;font-size:12px;" data-delete="${j.id}" data-no="${esc(j.journal_no)}">Hapus</button>`
+      );
+      if (payLink && payPageOk) buttons.push(
+        `<a class="btn btn-secondary" href="${payLink === 'hutang' ? './hutang.html?tab=payment' : './piutang.html'}"
+            style="padding:4px 10px;font-size:12px;text-decoration:none;background:#ede9fe;color:#5b21b6;">Kelola di ${payLink === 'hutang' ? 'Hutang' : 'Piutang'}</a>`
       );
 
       const buttonsHtml = buttons.length
@@ -762,8 +803,9 @@ async function renderJournals() {
 
       return `
         <div class="journal-list-item${Number(j.id) === Number(state.focusId) ? ' focus' : ''}" data-jid="${j.id}">
-          <div><b>${esc(j.journal_no)}</b>${badge} — ${esc(j.description || '')}</div>
+          <div><b>${esc(j.journal_no)}</b>${badge}${payBadge} — ${esc(j.description || '')}</div>
           <div class="meta">${j.journal_date}${cur} · Debit ${fmt(s.d)} · Kredit ${fmt(s.c)} · Input: ${creator}</div>
+          ${payNote}
           ${buttonsHtml}
         </div>`;
     }).join('') +
@@ -853,6 +895,39 @@ async function onReverse(journalId, journalNo) {
 
 async function onDelete(journalId, journalNo) {
   if (!state.perms.delete) { toast('Tidak ada akses hapus jurnal', true); return; }
+
+  // v11.66 — jurnal pembayaran hutang/piutang tidak boleh dihapus dari sini:
+  // delete_journal_with_lock tidak menyentuh purchase_payments /
+  // historical_invoice_payments, jadi status invoice jadi basi. Arahkan user
+  // ke halaman yang benar (tab Pembayaran) alih-alih menghapus.
+  try {
+    const links = await findPaymentJournalLinks([journalId]);
+    const link = links.get(Number(journalId));
+    if (link) {
+      const label = link === 'hutang' ? 'Hutang' : 'Piutang';
+      const url   = link === 'hutang' ? './hutang.html?tab=payment' : './piutang.html';
+      const bisaBuka = await canAccess(link);
+      const pesan =
+        `Jurnal ${journalNo} adalah JURNAL PEMBAYARAN ${link.toUpperCase()}.\n\n` +
+        `Jangan dihapus dari halaman Jurnal: hapus jurnal TIDAK membatalkan pembayarannya, ` +
+        `sehingga status invoice tetap "paid" padahal jurnalnya hilang.\n\n`;
+      if (!bisaBuka) {
+        alert(pesan + `Hapus/koreksi pembayaran hanya bisa dilakukan dari halaman ${label} ` +
+          `(tab Pembayaran). Role Anda tidak punya akses ke halaman tersebut — ` +
+          `minta bantuan user yang berwenang.`);
+        return;
+      }
+      const lanjut = confirm(pesan +
+        `Hapus/koreksi pembayaran dari halaman ${label} (tab Pembayaran).\n\n` +
+        `Buka halaman ${label} sekarang?`);
+      if (lanjut) location.href = url;
+      return;
+    }
+  } catch (err) {
+    toast('Gagal memeriksa jenis jurnal: ' + (err.message || err), true);
+    return;
+  }
+
   if (!confirm(
     `HAPUS PERMANEN jurnal ${journalNo}?\n\n` +
     `Tindakan ini tidak bisa dibatalkan. Untuk koreksi normal, gunakan Reversal.`

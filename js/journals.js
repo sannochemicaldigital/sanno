@@ -256,6 +256,44 @@ export async function deleteJournal(journalId) {
 }
 
 // ============================================================
+// LINK JURNAL PEMBAYARAN (v11.66)
+// ------------------------------------------------------------
+// Jurnal pembayaran hutang/piutang TIDAK boleh dihapus dari halaman Jurnal:
+// RPC delete_journal_with_lock hanya menghapus journals + journal_lines,
+// sedangkan baris purchase_payments / historical_invoice_payments tetap ada.
+// Akibatnya status invoice menjadi basi (lihat SQL-v11.63 & SQL-v11.65) dan
+// invoice tetap "paid" walau jurnalnya sudah hilang.
+// Fungsi ini memetakan journal_id -> 'hutang' | 'piutang' supaya UI bisa
+// menyembunyikan tombol Hapus dan mengarahkan user ke tab pembayaran yang tepat.
+export async function findPaymentJournalLinks(journalIds) {
+  const ids = [...new Set((journalIds || []).map(Number).filter(n => n > 0))];
+  const map = new Map();
+  if (!ids.length) return map;
+
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    const [hutang, piutang] = await Promise.all([
+      supabase.from('purchase_payments')
+        .select('journal_id')
+        .in('journal_id', chunk)
+        .is('deleted_at', null),
+      supabase.from('historical_invoice_payments')
+        .select('journal_id')
+        .in('journal_id', chunk)
+    ]);
+    if (hutang.error) throw hutang.error;
+    if (piutang.error) throw piutang.error;
+    (hutang.data || []).forEach(r => {
+      if (r.journal_id != null) map.set(Number(r.journal_id), 'hutang');
+    });
+    (piutang.data || []).forEach(r => {
+      if (r.journal_id != null) map.set(Number(r.journal_id), 'piutang');
+    });
+  }
+  return map;
+}
+
+// ============================================================
 // REVERSAL JURNAL (guard periode di client)
 // ============================================================
 export async function reverseJournal(journalId) {

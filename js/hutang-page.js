@@ -1,7 +1,7 @@
 // js/hutang-page.js
 import { supabase } from './supabase-client.js';
 import { requireAuth, logout } from './auth.js';
-import { renderNav, requirePageAccess } from './access.js';
+import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
 import { agingHutang } from './reports.js';
 import { getValasBookRate } from './bank-accounts.js';
@@ -123,6 +123,7 @@ const state = {
   canViewAging: false,
   canCreatePayment: false,
   canDeletePayment: false,
+  canViewJournal: false,
   canManage: false,
   payFilters: { search: '', from: '', to: '' },
   payInvoicesCache: [],
@@ -141,7 +142,10 @@ const state = {
   canManagePlan: false,
   plans: [],
   plansLoaded: false,
-  planInvoiceSearch: ''
+  planInvoiceSearch: '',
+  // v11.66 — detail modal: invoice yang sedang dibuka + hak lihat halaman Jurnal
+  detailInvoiceId: null,
+  canViewJournal: false
 };
 
 // ============================================================
@@ -375,6 +379,14 @@ async function openDetail(invoiceId) {
   document.getElementById('detailPayBtn').style.display = 'none';
   headerEl.innerHTML = '<div style="color:#9ca3af;">Memuat...</div>';
   linesEl.innerHTML = '';
+  state.detailInvoiceId = invoiceId;
+  // v11.66 — riwayat pembayaran selalu direset dulu supaya invoice lain
+  // tidak menampilkan sisa data invoice sebelumnya.
+  const paySection = document.getElementById('detailPaymentsSection');
+  paySection.style.display = 'none';
+  document.getElementById('detailPaymentsBody').innerHTML = '';
+  document.getElementById('detailPaymentsSummary').innerHTML = '';
+  document.getElementById('detailPaymentsHint').innerHTML = '';
 
   const { data: inv, error: e1 } = await supabase
     .from('purchase_invoices')
@@ -413,6 +425,10 @@ async function openDetail(invoiceId) {
     </div>
   `;
 
+  // v11.66 — riwayat pembayaran (tanggal bayar + jurnal) dimuat lebih dulu
+  // supaya tetap tampil walau query line di bawah gagal.
+  await loadDetailPayments(inv);
+
   const { data: lines, error: e2 } = await supabase
     .from('purchase_invoice_lines')
     .select(`*, item:items!inner(sku, name, nama_beli)`)
@@ -444,6 +460,156 @@ async function openDetail(invoiceId) {
 
 function closeDetail() {
   document.getElementById('detailModal').style.display = 'none';
+  state.detailInvoiceId = null;
+}
+
+// ============================================================
+// DETAIL MODAL — RIWAYAT PEMBAYARAN (v11.66)
+// ------------------------------------------------------------
+// Invoice berstatus Paid/Partial sebelumnya hanya menampilkan badge status:
+// tanggal bayar dan jurnal pembayarannya tidak terlihat sama sekali.
+// Sumber data: purchase_payment_allocations (hanya pembayaran yang tidak
+// soft-delete). Nomor jurnal diambil terpisah dari tabel journals supaya
+// tidak bergantung nama FK dan tetap terlihat bila jurnalnya sudah hilang
+// (jurnal yatim -> peringatan merah, bukan tautan).
+// ============================================================
+async function loadDetailPayments(inv) {
+  const section = document.getElementById('detailPaymentsSection');
+  const tbody = document.getElementById('detailPaymentsBody');
+  const summary = document.getElementById('detailPaymentsSummary');
+  const hint = document.getElementById('detailPaymentsHint');
+  if (!section || !tbody) return;
+
+  const { data: allocs, error } = await supabase
+    .from('purchase_payment_allocations')
+    .select(`
+      amount, amount_idr, selisih_kurs_idr,
+      purchase_payments!inner(
+        id, payment_no, payment_date, currency, bank_coa_code,
+        total_amount, note, journal_id, deleted_at
+      )
+    `)
+    .eq('invoice_id', inv.id)
+    .is('purchase_payments.deleted_at', null);
+
+  if (error) {
+    console.warn('loadDetailPayments:', error);
+    section.style.display = 'block';
+    tbody.innerHTML = `<tr><td colspan="7" style="color:#dc2626;padding:8px;">Gagal memuat pembayaran: ${esc(error.message)}</td></tr>`;
+    summary.innerHTML = '';
+    hint.innerHTML = '';
+    return;
+  }
+
+  const pays = (allocs || [])
+    .filter(a => a.purchase_payments && a.purchase_payments.id)
+    .map(a => ({
+      ...a.purchase_payments,
+      amount: a.amount,
+      amount_idr: a.amount_idr,
+      selisih_kurs_idr: a.selisih_kurs_idr
+    }))
+    .sort((a, b) =>
+      String(a.payment_date || '').localeCompare(String(b.payment_date || '')) ||
+      Number(a.id) - Number(b.id)
+    );
+
+  section.style.display = 'block';
+
+  if (!pays.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;padding:8px;">Belum ada pembayaran tercatat untuk invoice ini.</td></tr>';
+    summary.innerHTML = '';
+    hint.innerHTML = ['paid', 'partial'].includes(String(inv.status || '').toLowerCase())
+      ? 'Status invoice <b>Paid/Partial</b> tetapi tidak ada baris pembayaran di sistem — kemungkinan dari impor data lama. Koreksi dilakukan lewat tab <b>Pembayaran</b>, bukan dengan menghapus jurnal.'
+      : '';
+    return;
+  }
+
+  // Nomor jurnal asli (PAY-YYYYMM-NNNN).
+  const jIds = [...new Set(pays.map(p => p.journal_id).filter(v => v != null))];
+  const jMap = new Map();
+  if (jIds.length) {
+    const { data: js, error: jErr } = await supabase
+      .from('journals')
+      .select('id, journal_no')
+      .in('id', jIds);
+    if (jErr) console.warn('loadDetailPayments/journals:', jErr);
+    (js || []).forEach(j => jMap.set(Number(j.id), j.journal_no));
+  }
+
+  const bankMap = new Map(
+    (state.bankAccounts || []).map(a => [String(a.account_code), a.account_name])
+  );
+  const curLabel = String(inv.currency || 'IDR').toUpperCase();
+  const isUsd    = curLabel === 'USD';
+  const journalUrl = (jn, jid) =>
+    `./journal.html?q=${encodeURIComponent(jn)}${jid ? `&id=${jid}` : ''}&back=hutang.html`;
+
+  tbody.innerHTML = pays.map(p => {
+    const cur      = String(p.currency || inv.currency || 'IDR').toUpperCase();
+    const jn       = p.journal_id != null ? (jMap.get(Number(p.journal_id)) || null) : null;
+    const bankName = bankMap.get(String(p.bank_coa_code || '')) || '';
+    const selisih  = Number(p.selisih_kurs_idr || 0);
+    const jUrl     = jn ? journalUrl(jn, p.journal_id) : '';
+    const selisihNote = selisih
+      ? `<div style="font-size:11px;color:${selisih > 0 ? '#dc2626' : '#059669'};">${
+          selisih > 0 ? 'Rugi kurs ' : 'Laba kurs '
+        }${fmt(Math.abs(selisih))}</div>`
+      : '';
+
+    let jurnalCell;
+    if (p.journal_id == null) {
+      jurnalCell = '<span style="color:#b45309;font-size:12px;">tanpa jurnal</span>';
+    } else if (!jn) {
+      jurnalCell = `<span title="journal_id ${esc(p.journal_id)}" style="color:#b91c1c;font-size:12px;">jurnal hilang</span>`;
+    } else if (!state.canViewJournal) {
+      // Role tanpa akses halaman Jurnal: tampilkan nomornya saja (tanpa tautan),
+      // supaya tidak terlempar ke halaman default saat tautan diklik.
+      jurnalCell = `<span style="font-family:monospace;font-size:12px;">${esc(jn)}</span>`;
+    } else {
+      jurnalCell = `<a href="${jUrl}" title="Buka jurnal ${esc(jn)}"
+        style="font-family:monospace;font-size:12px;background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;text-decoration:none;">${esc(jn)}</a>`;
+    }
+
+    const aksi = (jUrl && state.canViewJournal)
+      ? `<a class="btn btn-secondary" href="${jUrl}"
+             style="padding:3px 8px;font-size:12px;text-decoration:none;white-space:nowrap;">Lihat Jurnal</a>`
+      : '—';
+
+    return `
+      <tr>
+        <td data-label="Tanggal Bayar" style="white-space:nowrap;">${fmtDate(p.payment_date)}</td>
+        <td data-label="Payment No" style="font-family:monospace;font-size:12px;">${esc(p.payment_no || '—')}</td>
+        <td data-label="Jumlah" class="num" style="font-weight:600;">${cur} ${fmt(p.amount)}${selisihNote}</td>
+        <td data-label="Nilai IDR" class="num">${fmt(p.amount_idr)}</td>
+        <td data-label="Rekening" style="font-size:12px;">${esc(p.bank_coa_code || '')}${bankName ? ' — ' + esc(bankName) : ''}</td>
+        <td data-label="Jurnal">${jurnalCell}</td>
+        <td data-label="Aksi">${aksi}</td>
+      </tr>`;
+  }).join('');
+
+  const totalPaidCur = pays.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const totalPaidIdr = pays.reduce((s, p) => s + Number(p.amount_idr || 0), 0);
+  const totalInv     = isUsd ? Number(inv.total_usd || 0) : Number(inv.total_idr || 0);
+  const sisa         = Math.max(0, totalInv - totalPaidCur);
+  const lastDate     = pays[pays.length - 1]?.payment_date || null;
+
+  summary.innerHTML = `
+    <div style="display:flex;gap:16px;flex-wrap:wrap;background:#f9fafb;padding:10px 12px;border-radius:8px;">
+      <div><span style="color:#6b7280;">Tanggal bayar terakhir:</span> <strong>${fmtDate(lastDate)}</strong></div>
+      <div><span style="color:#6b7280;">Dibayar:</span> <strong>${curLabel} ${fmt(totalPaidCur)}</strong></div>
+      <div><span style="color:#6b7280;">Nilai IDR:</span> ${fmt(totalPaidIdr)}</div>
+      <div><span style="color:#6b7280;">Sisa (${curLabel}):</span>
+        <strong style="color:${sisa > 0.01 ? '#dc2626' : '#059669'};">${fmt(sisa)}</strong></div>
+    </div>`;
+
+  hint.innerHTML = (state.canDeletePayment || state.canCreatePayment)
+    ? 'Koreksi / hapus pembayaran dilakukan dari tab <b>Pembayaran</b> (tombol Hapus). ' +
+      'JANGAN menghapus jurnal <b>PAY-*</b> di halaman Jurnal: hapus jurnal tidak ikut ' +
+      'membatalkan pembayaran sehingga status invoice menjadi tidak sinkron.'
+    : 'Data pembayaran hanya bisa dikoreksi oleh user dengan akses pembayaran hutang.';
+
+
 }
 
 // Tombol "Bayar Hutang Ini" pada modal detail invoice:
@@ -977,6 +1143,8 @@ async function deletePayment(paymentId, paymentNo) {
     await loadPaymentInvoices();
     await loadPayments();
     if (state.activeTab === 'invoice') await loadInvoices();
+    // v11.66 — kalau modal detail sedang terbuka, segarkan riwayat pembayarannya.
+    if (state.detailInvoiceId) await openDetail(state.detailInvoiceId);
   } catch (err) {
     toast('Gagal hapus: ' + (err.message || err), true);
   }
@@ -1817,6 +1985,11 @@ function bindFilters() {
   state.canManage        = await hasPermission('finance.hutang.manage');
   state.canManagePlan    = await hasPermission('finance.hutang.plan.manage');
   state.canViewPlan      = state.canManagePlan || await hasPermission('finance.hutang.plan.view');
+  // v11.66 — tombol "Lihat Jurnal" di riwayat pembayaran hanya untuk yang
+  // boleh membuka halaman Jurnal. Dicek lewat page_access (canAccess), bukan
+  // hasPermission('finance.journal.view') — kunci itu hanya dipakai untuk
+  // menampilkan menu dan tidak ada di tabel permissions.
+  state.canViewJournal   = await canAccess('journal');
 
   const tabPerms = {
     invoice: state.canViewInvoice,
@@ -1831,6 +2004,11 @@ function bindFilters() {
     if (tabPerms[tab] === false) btn.style.display = 'none';
     else if (tabPerms[tab] === true && !firstAllowed) firstAllowed = tab;
   });
+
+  // v11.66 — tautan langsung dari halaman Jurnal: hutang.html?tab=payment.
+  // Hanya dipakai bila tab tersebut memang boleh diakses role ini.
+  const tabParam = new URLSearchParams(location.search).get('tab');
+  if (tabParam && tabPerms[tabParam] === true) firstAllowed = tabParam;
 
   if (!firstAllowed) {
     document.body.innerHTML = '<div style="padding:40px;text-align:center;color:#dc2626;">Anda tidak punya akses ke halaman ini.</div>';
