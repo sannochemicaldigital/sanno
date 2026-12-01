@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pembelian — Sanno Accounting</title>
+  <link rel="stylesheet" href="./css/style.css">
+  <style>
+    /* Tabel modul Pembelian (PO, baris PO, GRN) */
+    .pb-table { width: 100%; border-collapse: collapse; table-layout: auto; }
+    .pb-table th,
+    .pb-table td {
+      padding: 6px 6px;
+      font-size: 12px;
+      vertical-align: middle;
+      border-bottom: 1px solid #f1f5f9;
+      white-space: nowrap;
+    }
+    .pb-table th {
+      text-align: left;
+      font-size: 11px;
+      color: #6b7280;
+      font-weight: 600;
+      border-bottom: 1px solid #e5e7eb;
+      background: #f9fafb;
+    }
+    .pb-table th.num { text-align: right; }
+    .pb-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .pb-table tr.pb-click { cursor: pointer; }
+    .pb-table tr.pb-click:hover { background: #f8fafc; }
+    .pb-table input,
+    .pb-table select {
+      width: 100%;
+      padding: 5px 6px;
+      border: 1px solid #d0d5dd;
+      border-radius: 5px;
+      font-size: 12px;
+      box-sizing: border-box;
+    }
+    .pb-table input[readonly] {
+      background: #f9fafb;
+      color: #374151;
+      font-family: "Courier New", monospace;
+      text-align: right;
+    }
+    .pb-line-table { table-layout: fixed; width: 100%; border-collapse: collapse; }
+    .pb-line-table th,
+    .pb-line-table td { padding: 6px 4px; font-size: 12px; vertical-align: middle; }
+    .pb-line-table th {
+      text-align: left; font-size: 11px; color: #6b7280; font-weight: 600;
+      border-bottom: 1px solid #e5e7eb;
+    }
+    .pb-line-table th.num { text-align: right; }
+    .pb-line-table td.num { text-align: right; }
+    .pb-line-table input,
+    .pb-line-table select {
+      width: 100%; padding: 5px 6px; border: 1px solid #d0d5dd;
+      border-radius: 5px; font-size: 12px; box-sizing: border-box;
+    }
+    .pb-line-remove {
+      background: #fee2e2; color: #991b1b; border: none; border-radius: 5px;
+      width: 26px; height: 26px; font-size: 14px; cursor: pointer; font-weight: 700; padding: 0;
+    }
+    .pb-line-remove:hover { background: #fecaca; }
+    .pb-actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+    .pb-muted { color: #6b7280; }
+    .pb-empty { padding: 18px; text-align: center; color: #6b7280; font-size: 13px; }
+    .pb-sum { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 12px; font-size: 13px; }
+    .pb-sum > div > span { font-weight: 600; font-family: "Courier New", monospace; }
+    .pb-note {
+      font-size: 12px; color: #92400e; background: #fffbeb;
+      border: 1px solid #fde68a; border-radius: 6px; padding: 8px 10px; margin-top: 8px;
+    }
+    .pb-kpi { border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; }
+    .pb-kpi .lbl { font-size: 11px; color: #6b7280; text-transform: uppercase; letter-spacing: .03em; }
+    .pb-kpi .val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+    .pb-kpi .sub { font-size: 11px; color: #6b7280; margin-top: 2px; }
+    .pb-progress { height: 6px; background: #e5e7eb; border-radius: 999px; overflow: hidden; min-width: 60px; }
+    .pb-progress > i { display: block; height: 100%; background: #2563eb; }
+    .pb-detail-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px; font-size: 13px; margin-bottom: 12px;
+    }
+    .pb-detail-grid .k { font-size: 11px; color: #6b7280; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <h1>Pembelian</h1>
+      <button class="btn btn-danger" id="logoutBtn">Keluar</button>
+    </div>
+
+    <nav class="nav" id="mainNav"></nav>
+
+    <div class="tabs" id="mainTabs">
+      <button type="button" data-tab="po" class="active">Purchase Order</button>
+      <button type="button" data-tab="terima">Penerimaan Barang</button>
+      <button type="button" data-tab="ringkasan">Ringkasan</button>
+    </div>
+
+    <!-- ===================== TAB PO ===================== -->
+    <section id="tab-po">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;">Daftar Purchase Order</h3>
+          <button type="button" class="btn btn-primary btn-xs" id="poNew">+ PO Baru</button>
+        </div>
+
+        <div class="filter-row" style="margin-top:10px;">
+          <div class="form-row">
+            <label>Dari</label>
+            <input type="date" id="poFrom">
+          </div>
+          <div class="form-row">
+            <label>Sampai</label>
+            <input type="date" id="poTo">
+          </div>
+          <div class="form-row">
+            <label>Status</label>
+            <select id="poStatus">
+              <option value="">Semua status</option>
+              <option value="draft">Draft</option>
+              <option value="pending_approval">Menunggu Approval</option>
+              <option value="approved">Disetujui</option>
+              <option value="partial_received">Diterima Sebagian</option>
+              <option value="received">Selesai Diterima</option>
+              <option value="rejected">Ditolak</option>
+              <option value="cancelled">Dibatalkan</option>
+            </select>
+          </div>
+          <div class="form-row" style="flex:2;">
+            <label>Cari</label>
+            <input type="text" id="poQ" placeholder="No. PO / supplier / catatan">
+          </div>
+          <div class="form-row" style="flex:0 0 auto;">
+            <label>&nbsp;</label>
+            <button type="button" class="btn btn-secondary" id="poReload">Cari</button>
+          </div>
+        </div>
+
+        <div class="table-wrap" style="margin-top:10px;">
+          <table class="pb-table">
+            <thead>
+              <tr>
+                <th>No. PO</th>
+                <th>Tanggal</th>
+                <th>Supplier</th>
+                <th class="num">Total PO</th>
+                <th class="num">Dalam Rupiah</th>
+                <th style="min-width:110px;">Terima</th>
+                <th>Status</th>
+                <th>Invoice / Jurnal</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="poRows"></tbody>
+          </table>
+        </div>
+        <div class="pb-empty" id="poEmpty" style="display:none;">Belum ada PO.</div>
+      </div>
+
+      <!-- FORM PO (buat / ubah draft) -->
+      <div class="card" id="poFormCard" style="display:none;">
+        <h3 style="margin-top:0;font-size:16px;" id="poFormTitle">Purchase Order Baru</h3>
+        <form id="poForm">
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));">
+            <div class="form-row">
+              <label>Tanggal PO</label>
+              <input type="date" id="poDate" required>
+            </div>
+            <div class="form-row">
+              <label>Perkiraan Datang</label>
+              <input type="date" id="poExpected">
+            </div>
+            <div class="form-row" style="grid-column:span 2;">
+              <label>Supplier</label>
+              <select id="poPartner" required>
+                <option value="">— pilih supplier —</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>Mata Uang</label>
+              <select id="poCurrency">
+                <option value="IDR" selected>IDR (Rupiah)</option>
+                <option value="USD">USD (Dollar)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>Kurs ke Rupiah</label>
+              <input type="number" id="poRate" step="0.000001" min="0" value="1" disabled>
+            </div>
+            <div class="form-row">
+              <label>Cara Bayar</label>
+              <select id="poPaymentType">
+                <option value="credit" selected>Kredit (hutang)</option>
+                <option value="cash">Cash (langsung bayar saat terima)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>PPN (%)</label>
+              <input type="number" id="poPpn" step="0.01" min="0" value="11">
+            </div>
+            <div class="form-row" style="grid-column:span 2;">
+              <label>Catatan</label>
+              <input type="text" id="poNote" placeholder="Catatan PO (opsional)">
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;">
+            <label style="font-size:13px;font-weight:500;">Baris Item</label>
+            <button type="button" class="btn btn-secondary btn-xs" id="poAddLine">+ Tambah Baris</button>
+          </div>
+
+          <div class="table-wrap" style="margin-top:8px;">
+            <table class="pb-line-table">
+              <colgroup>
+                <col style="width:32%;">
+                <col style="width:90px;">
+                <col style="width:70px;">
+                <col style="width:15%;">
+                <col style="width:15%;">
+                <col style="width:36px;">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th class="num">Qty</th>
+                  <th>Satuan</th>
+                  <th class="num">Harga Satuan</th>
+                  <th class="num">Jumlah</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="poLines"></tbody>
+            </table>
+          </div>
+
+          <div class="pb-sum">
+            <div>Subtotal: <span id="poSub">0</span></div>
+            <div>PPN: <span id="poPpnVal">0</span></div>
+            <div>Total PO: <span id="poTotal">0</span></div>
+            <div>Dalam Rupiah: <span id="poTotalIdr">0</span></div>
+          </div>
+
+          <div class="pb-note" id="poFormHint" style="display:none;"></div>
+
+          <div class="form-actions" style="margin-top:12px;">
+            <button type="submit" class="btn btn-primary" id="poSaveBtn">Simpan Draft</button>
+            <button type="button" class="btn btn-secondary" id="poCancelForm">Tutup Form</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- DETAIL PO -->
+      <div class="card" id="poDetailCard" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;" id="poDetailTitle">Detail PO</h3>
+          <button type="button" class="btn btn-secondary btn-xs" id="poDetailClose">Tutup</button>
+        </div>
+        <div id="poDetailBody" style="margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB TERIMA ===================== -->
+    <section id="tab-terima" style="display:none;">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;">Riwayat Penerimaan Barang</h3>
+          <button type="button" class="btn btn-secondary btn-xs" id="rcReload">Muat ulang</button>
+        </div>
+
+        <div class="filter-row" style="margin-top:10px;">
+          <div class="form-row">
+            <label>Dari</label>
+            <input type="date" id="rcFrom">
+          </div>
+          <div class="form-row">
+            <label>Sampai</label>
+            <input type="date" id="rcTo">
+          </div>
+          <div class="form-row" style="flex:2;">
+            <label>Cari</label>
+            <input type="text" id="rcQ" placeholder="No. GRN / PO / supplier / invoice">
+          </div>
+          <div class="form-row" style="flex:0 0 auto;">
+            <label>&nbsp;</label>
+            <button type="button" class="btn btn-secondary" id="rcSearch">Cari</button>
+          </div>
+        </div>
+
+        <div class="table-wrap" style="margin-top:10px;">
+          <table class="pb-table">
+            <thead>
+              <tr>
+                <th>No. GRN</th>
+                <th>Tanggal</th>
+                <th>No. PO</th>
+                <th>Supplier</th>
+                <th>Invoice Supplier</th>
+                <th class="num">Total</th>
+                <th class="num">Dalam Rupiah</th>
+                <th>Jurnal</th>
+                <th>Pembayaran</th>
+                <th>Status PO</th>
+              </tr>
+            </thead>
+            <tbody id="rcRows"></tbody>
+          </table>
+        </div>
+        <div class="pb-empty" id="rcEmpty" style="display:none;">Belum ada penerimaan barang.</div>
+      </div>
+
+      <!-- FORM TERIMA BARANG (GRN) -->
+      <div class="card" id="grnCard" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;" id="grnTitle">Terima Barang</h3>
+          <button type="button" class="btn btn-secondary btn-xs" id="grnCancel">Tutup</button>
+        </div>
+
+        <div class="pb-note" id="grnInfo" style="display:none;"></div>
+
+        <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-top:12px;">
+          <div class="form-row">
+            <label>Tanggal Terima</label>
+            <input type="date" id="grnDate" required>
+          </div>
+          <div class="form-row">
+            <label>No. Invoice Supplier</label>
+            <input type="text" id="grnInvNo" placeholder="opsional">
+          </div>
+          <div class="form-row">
+            <label>Jatuh Tempo Hutang</label>
+            <input type="date" id="grnDue">
+          </div>
+          <div class="form-row" id="grnBankWrap">
+            <label>Rekening Kas / Bank</label>
+            <select id="grnBank">
+              <option value="">— pilih rekening —</option>
+            </select>
+          </div>
+          <div class="form-row" style="grid-column:span 2;">
+            <label>Catatan</label>
+            <input type="text" id="grnNote" placeholder="Catatan penerimaan (opsional)">
+          </div>
+        </div>
+
+        <div class="table-wrap" style="margin-top:8px;">
+          <table class="pb-line-table">
+            <colgroup>
+              <col>
+              <col style="width:90px;">
+              <col style="width:70px;">
+              <col style="width:110px;">
+              <col style="width:16%;">
+              <col style="width:16%;">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th class="num">Sisa PO</th>
+                <th>Satuan</th>
+                <th class="num">Qty Terima</th>
+                <th class="num">Harga Satuan</th>
+                <th class="num">Jumlah</th>
+              </tr>
+            </thead>
+            <tbody id="grnLines"></tbody>
+          </table>
+        </div>
+
+        <div class="pb-sum">
+          <div>Total Terima: <span id="grnTotal">0</span></div>
+          <div>Dalam Rupiah: <span id="grnTotalIdr">0</span></div>
+        </div>
+
+        <div class="form-actions" style="margin-top:12px;">
+          <button type="button" class="btn btn-primary" id="grnSave">Simpan Penerimaan</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB RINGKASAN ===================== -->
+    <section id="tab-ringkasan" style="display:none;">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;">Ringkasan PO (mengikuti filter di tab Purchase Order)</h3>
+          <button type="button" class="btn btn-secondary btn-xs" id="sumReload">Muat ulang</button>
+        </div>
+        <div class="grid" id="sumCards" style="margin-top:12px;"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;font-size:16px;">PO menunggu penerimaan barang</h3>
+        <div class="table-wrap" style="margin-top:8px;">
+          <table class="pb-table">
+            <thead>
+              <tr>
+                <th>No. PO</th>
+                <th>Tanggal</th>
+                <th>Supplier</th>
+                <th class="num">Total PO</th>
+                <th style="min-width:120px;">Progres Terima</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sumRows"></tbody>
+          </table>
+        </div>
+        <div class="pb-empty" id="sumEmpty" style="display:none;">Tidak ada PO yang menunggu penerimaan.</div>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script type="module" src="./js/pembelian-page.js?v=11.72"></script>
+</body>
+</html>
