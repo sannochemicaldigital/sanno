@@ -460,11 +460,36 @@
           <tbody id="detailLines"></tbody>
         </table>
       </div>
+
+      <!-- v11.66 — Riwayat Pembayaran: tanggal bayar + tautan ke jurnal.
+           Invoice berstatus Paid sebelumnya hanya menampilkan badge status,
+           sehingga tanggal bayar dan jurnal pembayarannya tidak terlihat. -->
+      <div id="detailPaymentsSection" style="margin-top:16px;display:none;">
+        <h4 style="margin:0 0 8px;font-size:14px;">Riwayat Pembayaran</h4>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tanggal Bayar</th>
+                <th>Payment No</th>
+                <th class="num">Jumlah</th>
+                <th class="num">Nilai IDR</th>
+                <th>Rekening</th>
+                <th>Jurnal</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="detailPaymentsBody"></tbody>
+          </table>
+        </div>
+        <div id="detailPaymentsSummary" style="margin-top:8px;font-size:13px;"></div>
+        <div id="detailPaymentsHint" style="margin-top:6px;font-size:12px;color:#6b7280;"></div>
+      </div>
     </div>
   </div>
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/hutang-page.js?v=11.54"></script>
+  <script type="module" src="./js/hutang-page.js?v=11.66"></script>
 </body>
 </html>
