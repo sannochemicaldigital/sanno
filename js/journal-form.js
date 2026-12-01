@@ -188,6 +188,14 @@ function currencyOptions(selected = BASE_CURRENCY) {
   if (state.cameFromLedger) scrollToFocusedJournal();
 })();
 
+// v11.69 — BFCache: tombol Back browser bisa menampilkan kembali halaman ini
+// apa adanya tanpa menjalankan ulang JavaScript, sehingga daftar jurnal masih
+// memuat jurnal yang sebenarnya sudah dihapus (atau belum memuat jurnal baru).
+// Setiap kali halaman dipulihkan dari BFCache, daftar dimuat ulang.
+window.addEventListener('pageshow', e => {
+  if (e.persisted) renderJournals();
+});
+
 async function loadMaster() {
   const [accs, parts, its] = await Promise.all([
     listAccounts(), listPartners(), listItems()

@@ -271,6 +271,14 @@ function loadBbState() {
   window.addEventListener('pagehide', () => {
     if (state.activeTab === 'bb' && state.bb.code) saveBbState();
   });
+  // v11.69 — BFCache: tombol Back browser bisa memulihkan halaman ini apa
+  // adanya TANPA menjalankan ulang JavaScript, sehingga angka Buku Besar /
+  // Trial Balance masih memakai data sebelum jurnal dihapus atau diubah
+  // (gejala: "jurnal sudah dihapus tetapi saldo tidak berubah"). Setiap kali
+  // halaman dipulihkan dari BFCache, data dimuat ulang dari Supabase.
+  window.addEventListener('pageshow', e => {
+    if (e.persisted) loadActive();
+  });
   // Gulir tabel = perubahan state; simpan dengan throttle 400 ms supaya saat
   // ditinggalkan posisi terakhir selalu yang tersimpan (bukan posisi awal).
   const bbWrap = document.querySelector('#tab-bb .ledger-scroll');
