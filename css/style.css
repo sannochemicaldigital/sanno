@@ -230,8 +230,8 @@ tbody tr:hover { background: #f9fafb; }
    Sisa lebar diberikan ke Debit/Kredit agar tidak pecah jadi dua baris. */
 #journalLines .line-row {
   grid-template-columns:
-    minmax(0, 132px)   /* Akun    */
-    minmax(0, 112px)   /* Partner */
+    minmax(0, 150px)   /* Akun    */
+    minmax(0, 104px)   /* Partner */
     minmax(0, 70px)    /* Valuta  */
     minmax(0, 84px)    /* Kurs    */
     minmax(0, 1fr)     /* Debit   */
@@ -271,6 +271,38 @@ tbody tr:hover { background: #f9fafb; }
 .line-row input, .line-row select {
   width: 100%; padding: 8px 10px; font-size: 13px;
   border: 1px solid #d0d5dd; border-radius: 6px;
+}
+
+/* v11.67 — kunci akun pada baris Edit Jurnal.
+   Selama terkunci, <select class="line-account"> disembunyikan dan diganti chip
+   teks (.acc-chip); dropdown baru muncul setelah chip diklik, jadi tidak ada
+   lagi akun yang berubah karena dropdown terbuka / scroll mouse. */
+.line-row .acc-box {
+  display: flex; flex-direction: column; gap: 3px; min-width: 0;
+}
+.line-row .acc-chip {
+  width: 100%; text-align: left; cursor: pointer;
+  padding: 9px 8px; font-size: 12px; font-weight: 600;
+  background: #eef2ff; color: #1e3a8a;
+  border: 1px dashed #a5b4fc; border-radius: 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.line-row .acc-chip:hover { background: #e0e7ff; border-color: #6366f1; }
+.line-row .acc-chip.acc-chip-changed {
+  background: #fef3c7; color: #92400e;
+  border: 1px solid #f59e0b;
+}
+.line-row .acc-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.line-row .acc-actions button {
+  flex: 1 1 auto; padding: 3px 6px; font-size: 11px; line-height: 1.4;
+  border-radius: 5px; border: 1px solid #d0d5dd; background: #fff;
+  color: #374151; cursor: pointer; white-space: nowrap;
+}
+.line-row .acc-actions .acc-lock {
+  border-color: #a5b4fc; background: #eef2ff; color: #3730a3; font-weight: 600;
+}
+.line-row .acc-actions .acc-revert {
+  border-color: #f59e0b; background: #fffbeb; color: #92400e; font-weight: 600;
 }
 
 .line-row .line-remove {
