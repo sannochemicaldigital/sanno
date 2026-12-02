@@ -47,8 +47,15 @@ const ADMIN_ONLY_PERMS = new Set([
   'admin.permissions.manage', 'admin.period.lock', 'admin.period.unlock',
   'admin.backup', 'admin.company_profile.manage', 'admin.bank_accounts.manage'
 ]);
+// v11.78 — PENGECUALIAN: supervisor memegang alur Sales Order (edit/cancel/
+// display_name_custom). Samakan dengan pengecualian di fungsi
+// public.trg_admin_only_permission_guard() pada SQL-v11.78 BAGIAN 2A.
+const SUPERVISOR_SO_PERMS = new Set([
+  'sales.order.edit', 'sales.order.cancel', 'sales.order.display_name_custom'
+]);
 const isLockedForRole = (role, key) =>
-  ADMIN_ONLY_PERMS.has(key) && !ADMIN_ROLES.includes(role);
+  ADMIN_ONLY_PERMS.has(key) && !ADMIN_ROLES.includes(role) &&
+  !(role === 'supervisor' && SUPERVISOR_SO_PERMS.has(key));
 
 let permissions = [];
 let rolePermMap = {};   // { 'role|perm': true }

@@ -2,8 +2,11 @@
 import { requireAuth, logout, getCurrentRole, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listPartners } from './partners.js?v=11.77.1';
+import { listPartners, createPartner } from './partners.js?v=11.77.1';
 import { listItems } from './items.js';
+import {
+  listSalesUsers, listSalesPartnerLinks, addSalesPartnerLink, deleteSalesPartnerLink
+} from './sales-partners.js';   // v11.78 — panel Kelola Pelanggan (supervisor+)
 import {
   createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem,
   listItemsForSODropdown   // v7.F1
@@ -14,7 +17,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.77.2';
+const BUILD = 'v11.78.0';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -30,7 +33,12 @@ const state = {
   editingId: null,
   ppnRate: 11,
   role: null,
-  perms: { create: false, edit: false, submit: false, cancel: false }
+  perms: { create: false, edit: false, submit: false, cancel: false },
+  // v11.78 — panel Kelola Pelanggan & Relasi Sales
+  canManageCustomers: false,  // supervisor / admin / superadmin
+  canDeleteLink: false,       // admin / superadmin saja
+  salesUsers: [],
+  partnerLinks: []
 };
 
 // ============================================================
@@ -73,6 +81,11 @@ function fmtDate(d) {
   state.perms.submit = await hasPermission('sales.order.submit');
   state.perms.cancel = await hasPermission('sales.order.cancel');
 
+  // v11.78 — panel Kelola Pelanggan & Relasi Sales.
+  // Supervisor boleh menambah pelanggan + relasi, TIDAK boleh edit/hapus.
+  state.canManageCustomers = ['supervisor', 'admin', 'superadmin'].includes(state.role);
+  state.canDeleteLink = ['admin', 'superadmin'].includes(state.role);
+
   if (!state.perms.create) {
     document.getElementById('form-so').style.display = 'none';
     document.getElementById('formTitle').textContent = 'Tidak ada akses membuat SO';
@@ -87,6 +100,7 @@ function fmtDate(d) {
     addLine();
   }
 
+  await initCustomerPanel();
   await renderSOList();
 })();
 
@@ -107,9 +121,9 @@ async function loadMaster() {
   let visiblePartners = parts;
   if (state.role === 'sales') {
     const { data: { session } } = await supabase.auth.getSession();
-    const { data: rel } = await supabase
-      .from('sales_partners').select('partner_id').eq('sales_id', session.user.id);
-    const allowed = new Set((rel || []).map(r => r.partner_id));
+    // v11.78 — lewat data layer js/sales-partners.js (bukan query langsung)
+    const rel = await listSalesPartnerLinks(session.user.id);
+    const allowed = new Set(rel.map(r => r.partner_id));
     visiblePartners = parts.filter(p => allowed.has(p.id));
   }
   state.partners = visiblePartners;
@@ -118,13 +132,162 @@ async function loadMaster() {
   // supaya user tahu partner itu juga terdaftar sebagai vendor.
   const sel = document.getElementById('partnerSelect');
   sel.innerHTML = '<option value="">— pilih pelanggan —</option>' +
-    visiblePartners.map(p => {
-      const tanda = p.type === 'both' ? ' (customer &amp; vendor)' : '';
-      // Banyak partner lama `code`-nya NULL → jangan render " — Nama" yang menggantung.
-      const label = esc(p.code ? `${p.code} — ${p.name}` : p.name);
-      return `<option value="${p.id}">${label}${tanda}</option>`;
-    }).join('');
+    visiblePartners.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
 }
+
+// v11.78 — label partner dipakai dropdown SO & panel Kelola Pelanggan.
+// Partner lama `code`-nya NULL → tampilkan nama saja (tanpa " — " menggantung).
+function partnerLabel(p) {
+  const base = esc(p.code ? `${p.code} — ${p.name}` : p.name);
+  const tanda = p.type === 'both' ? ' (customer &amp; vendor)' : '';
+  return base + tanda;
+}
+
+// ============================================================
+// v11.78 — PANEL KELOLA PELANGGAN & RELASI SALES
+//   supervisor : tambah pelanggan + tambah relasi (tanpa edit/hapus)
+//   admin      : idem + boleh hapus relasi
+//   superadmin : idem admin
+// ============================================================
+async function initCustomerPanel() {
+  const card = document.getElementById('customerPanel');
+  if (!card) return;
+  if (!state.canManageCustomers) { card.style.display = 'none'; return; }
+  card.style.display = 'block';
+  document.getElementById('cpSaveBtn').addEventListener('click', onSaveNewCustomer);
+  document.getElementById('cpLinkBtn').addEventListener('click', onLinkCustomer);
+  await renderCustomerPanel();
+}
+
+async function renderCustomerPanel() {
+  const linksWrap = document.getElementById('cpLinks');
+  if (!linksWrap) return;
+  try {
+    let cust = state.partners;
+    if (!cust.length) cust = await listPartners('customer');
+
+    const [sales, links, allParts] = await Promise.all([
+      listSalesUsers(),
+      listSalesPartnerLinks(),
+      listPartners()
+    ]);
+    state.salesUsers = sales;
+    state.partnerLinks = links;
+
+    document.getElementById('cpSales').innerHTML = '<option value="">— pilih sales —</option>' +
+      sales.map(u => `<option value="${u.id}">${esc(u.full_name || u.email)}</option>`).join('');
+
+    document.getElementById('cpPartner').innerHTML = '<option value="">— pilih pelanggan —</option>' +
+      cust.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
+
+    const partsById = Object.fromEntries(allParts.map(p => [p.id, p]));
+    const salesById = Object.fromEntries(sales.map(u => [u.id, u]));
+
+    let html = '<div style="font-size:13px;font-weight:600;margin-bottom:6px;">Relasi Sales ↔ Pelanggan</div>';
+    if (!sales.length) {
+      html += '<div style="color:#9ca3af;font-size:13px;">Belum ada user ber-role sales. Tambah user di Pengaturan → User.</div>';
+    } else if (!links.length) {
+      html += '<div style="color:#9ca3af;font-size:13px;">Belum ada relasi.</div>';
+    } else {
+      html += '<div class="table-wrap"><table style="width:100%;border-collapse:collapse;font-size:13px;">'
+            + '<thead><tr style="background:#f9fafb;">'
+            + '<th style="padding:8px;text-align:left;">Sales</th>'
+            + '<th style="padding:8px;text-align:left;">Pelanggan</th>'
+            + (state.canDeleteLink ? '<th style="padding:8px;text-align:center;">Aksi</th>' : '')
+            + '</tr></thead><tbody>';
+      html += links.map(r => {
+        const s = salesById[r.sales_id];
+        const p = partsById[r.partner_id];
+        const sLabel = s ? esc(s.full_name || s.email) : `<span style="color:#9ca3af;">(user #${r.sales_id})</span>`;
+        const pLabel = p ? partnerLabel(p) : `<span style="color:#9ca3af;">(partner #${r.partner_id})</span>`;
+        return `<tr style="border-bottom:1px solid #eef0f3;">
+          <td style="padding:8px;">${sLabel}</td>
+          <td style="padding:8px;">${pLabel}</td>
+          ${state.canDeleteLink
+            ? `<td style="padding:8px;text-align:center;">
+                 <button class="btn btn-danger cp-del" style="padding:4px 10px;font-size:12px;" data-del="${r.id}">Hapus</button>
+               </td>`
+            : ''}
+        </tr>`;
+      }).join('');
+      html += '</tbody></table></div>';
+    }
+    linksWrap.innerHTML = html;
+
+    linksWrap.querySelectorAll('.cp-del').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Hapus relasi ini?')) return;
+        try {
+          await deleteSalesPartnerLink(Number(btn.dataset.del));
+          toast('Relasi dihapus');
+          await renderCustomerPanel();
+        } catch (err) {
+          toast('Gagal hapus relasi: ' + (err.message || err), true);
+        }
+      });
+    });
+  } catch (err) {
+    linksWrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">${esc(err.message || err)}</div>`;
+  }
+}
+
+// Tambah pelanggan baru (type dipaksa 'customer'; supervisor tidak boleh
+// mengubah tipe/edit data — itu wewenang admin di Master → Partner).
+async function onSaveNewCustomer() {
+  const btn = document.getElementById('cpSaveBtn');
+  const name  = document.getElementById('cpName').value.trim();
+  const code  = document.getElementById('cpCode').value.trim();
+  const phone = document.getElementById('cpPhone').value.trim();
+  const email = document.getElementById('cpEmail').value.trim();
+
+  if (!name) { toast('Nama pelanggan wajib diisi', true); return; }
+
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = 'Menyimpan...';
+  try {
+    const created = await createPartner({
+      code: code || null,
+      name,
+      type: 'customer',
+      phone: phone || null,
+      email: email || null
+    });
+    document.getElementById('cpName').value = '';
+    document.getElementById('cpCode').value = '';
+    document.getElementById('cpPhone').value = '';
+    document.getElementById('cpEmail').value = '';
+
+    await loadMaster();            // refresh dropdown pelanggan di form SO
+    await renderCustomerPanel();   // refresh dropdown pelanggan di panel relasi
+    const sel = document.getElementById('partnerSelect');
+    if (sel && created && created.id != null) sel.value = String(created.id);
+    toast('Pelanggan baru tersimpan: ' + name);
+  } catch (err) {
+    const dup = err.code === '23505' || /duplicate|sudah ada/i.test(err.message || '');
+    toast(dup ? 'Kode pelanggan sudah dipakai' : 'Gagal simpan pelanggan: ' + (err.message || err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+
+// Tautkan sales ↔ pelanggan (hanya tambah; hapus khusus admin/superadmin).
+async function onLinkCustomer() {
+  const salesId = document.getElementById('cpSales').value;
+  const partnerId = document.getElementById('cpPartner').value;
+  if (!salesId || !partnerId) { toast('Pilih sales dan pelanggan', true); return; }
+  try {
+    await addSalesPartnerLink(salesId, Number(partnerId));
+    toast('Relasi sales ↔ pelanggan ditambahkan');
+    await renderCustomerPanel();
+  } catch (err) {
+    const dup = err.code === '23505' || /duplicate|sudah ada/i.test(err.message || '');
+    toast(dup ? 'Relasi itu sudah ada' : 'Gagal menautkan: ' + (err.message || err), true);
+  }
+}
+
+
 
 // ============================================================
 // BARIS ITEM
