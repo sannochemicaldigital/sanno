@@ -1,5 +1,5 @@
 // js/delivery-edit-page.js
-import { requireAuth } from './auth.js';
+import { requireAuth, checkSessionState } from './auth.js';
 import { hasPermission } from './permissions.js';
 import { supabase } from './supabase-client.js';
 
@@ -18,6 +18,17 @@ function toast(msg, isError = false) {
 (async () => {
   const user = await requireAuth();
   if (!user) return;
+
+  // Guard: akun nonaktif / wajib ganti password
+  const session = await checkSessionState();
+  if (session.status === 'inactive') {
+    window.location.replace('./index.html?msg=nonaktif');
+    return;
+  }
+  if (session.status === 'ok' && session.account?.must_change_password) {
+    window.location.replace('./ubah-password.html?wajib=1');
+    return;
+  }
 
   const canEdit = await hasPermission('delivery.edit_display_name');
   if (!canEdit) {

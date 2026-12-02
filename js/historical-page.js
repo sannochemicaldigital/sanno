@@ -1,6 +1,6 @@
 // js/historical-page.js
 import { supabase } from './supabase-client.js';
-import { requireAuth, getCurrentRole, logout } from './auth.js';
+import { requireAuth, getCurrentRole, logout, checkSessionState } from './auth.js';
 import { hasPermission } from './permissions.js';
 
 // ============================================================
@@ -82,7 +82,8 @@ function renderNav() {
     { href: './delivery.html', label: 'Delivery' },
     { href: './historical.html', label: 'Historis', active: true },
     { href: './approval.html', label: 'Approval' },
-    { href: './permissions.html', label: 'Permission' }
+    { href: './permissions.html', label: 'Permission' },
+    { href: './ubah-password.html', label: 'Akun Saya' }
   ];
   nav.innerHTML = items.map(i =>
     `<a href="${i.href}" class="${i.active ? 'active' : ''}">${esc(i.label)}</a>`
@@ -518,6 +519,17 @@ function bindFilters() {
 async function init() {
   const user = await requireAuth();
   if (!user) return;
+
+  // Guard: akun nonaktif / wajib ganti password
+  const session = await checkSessionState();
+  if (session.status === 'inactive') {
+    window.location.replace('./index.html?msg=nonaktif');
+    return;
+  }
+  if (session.status === 'ok' && session.account?.must_change_password) {
+    window.location.replace('./ubah-password.html?wajib=1');
+    return;
+  }
 
   // Permission gate
   const canView = await hasPermission('historical.view');

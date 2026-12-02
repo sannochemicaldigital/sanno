@@ -3,7 +3,7 @@ import './input-clear.js';
 import { requireAuth, logout, getCurrentRole } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { SETTING_DEFS, getAllSettings, updateSetting } from './settings.js';
-import { listUsers, createUser, updateUser, deleteUser, AVAILABLE_ROLES } from './users.js';
+import { listUsers, createUser, updateUser, deleteUser, resetUserPassword, AVAILABLE_ROLES } from './users.js';
 import { initPermissionsTab } from './permissions-page.js?v=11.78.0';
 import { listLockedPeriods, lockPeriod, unlockPeriod, checkPeriodLocked } from './periods.js';
 import { getCompanyProfile, updateCompanyProfile } from './company.js';
@@ -277,6 +277,8 @@ let bankEditId = null;
   document.getElementById('cancelBankEditBtn').addEventListener('click', resetBankForm);
   document.getElementById('form-edit-user').addEventListener('submit', onSubmitEditUser);
   document.getElementById('cancelEditUserBtn').addEventListener('click', cancelEditUser);
+  document.getElementById('tpCopyBtn').addEventListener('click', copyTempPassword);
+  document.getElementById('tpCloseBtn').addEventListener('click', hideTempPassword);
   attachLockPeriodForm();
 })();
 
@@ -336,16 +338,21 @@ async function onSaveSettings(e) {
 async function renderUsers() {
   const tbody = document.getElementById('tbody-users');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   try {
     const users = await listUsers();
     tbody.innerHTML = users.map(u => {
       const canEdit = currentRole === 'superadmin'
         || (currentRole === 'admin' && u.role !== 'superadmin');
       const canDelete = currentRole === 'superadmin' && u.role !== 'superadmin';
+      const mustChange = !!u.must_change_password;
+      const loginTxt = u.last_login_at ? fmtDateTime(u.last_login_at) : '—';
       return `
         <tr>
-          <td data-label="Email">${esc(u.email)}</td>
+          <td data-label="Username">
+            <b>${esc(u.username || String(u.email || '').split('@')[0])}</b>
+            <div style="font-size:11px;color:#9ca3af;">${esc(u.email || '')}</div>
+          </td>
           <td data-label="Nama">${esc(u.full_name || '—')}</td>
           <td data-label="Role">${esc(u.role || '—')}</td>
           <td data-label="Status">
@@ -353,17 +360,47 @@ async function renderUsers() {
               ? '<span style="color:#059669;font-weight:600;">Aktif</span>'
               : '<span style="color:#9ca3af;">Nonaktif</span>'}
           </td>
+          <td data-label="Password">
+            ${mustChange
+              ? '<span style="color:#b45309;font-weight:600;font-size:12px;">Sementara</span>'
+              : `<span style="color:#059669;font-size:12px;">Aktif</span>
+                 ${u.password_changed_at
+                   ? `<div style="font-size:11px;color:#9ca3af;">ganti ${esc(fmtDate(u.password_changed_at))}</div>`
+                   : ''}`}
+          </td>
+          <td data-label="Login Terakhir" style="font-size:12px;">${esc(loginTxt)}</td>
           <td data-label="Aksi">
             ${canEdit ? `<button class="btn btn-primary" style="padding:4px 10px;font-size:12px;"
                           data-edit-user="${u.id}">Edit</button>` : ''}
+            ${canEdit ? `<button class="btn btn-secondary" style="padding:4px 10px;font-size:12px;"
+                          data-reset-user="${u.id}" data-username="${esc(u.username || '')}">Reset</button>` : ''}
             ${canDelete ? `<button class="btn btn-danger" style="padding:4px 10px;font-size:12px;"
                           data-del-user="${u.id}" data-email="${esc(u.email)}">Hapus</button>` : ''}
           </td>
         </tr>`;
-    }).join('') || '<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Belum ada user</td></tr>';
+    }).join('') || '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Belum ada user</td></tr>';
 
     tbody.querySelectorAll('[data-edit-user]').forEach(btn => {
       btn.addEventListener('click', () => startEditUser(btn.dataset.editUser));
+    });
+
+    tbody.querySelectorAll('[data-reset-user]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const uname = btn.dataset.username || 'user ini';
+        if (!confirm(`Buat password sementara BARU untuk "${uname}"?\n\nPassword lama langsung tidak berlaku dan user wajib mengganti password saat login.`)) return;
+        btn.disabled = true;
+        btn.textContent = '...';
+        try {
+          const tempPassword = await resetUserPassword(btn.dataset.resetUser);
+          showTempPassword({ username: uname, email: `${uname}@sanno.local`, password: tempPassword });
+          toast('✓ Password sementara dibuat');
+          await renderUsers();
+        } catch (err) {
+          toast('Gagal reset: ' + (err.message || err), true);
+          btn.disabled = false;
+          btn.textContent = 'Reset';
+        }
+      });
     });
 
     tbody.querySelectorAll('[data-del-user]').forEach(btn => {
@@ -379,8 +416,56 @@ async function renderUsers() {
       });
     });
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="5" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
   }
+}
+
+// ============================================================
+// PASSWORD SEMENTARA (v11.81) — hanya ditampilkan sekali
+// ============================================================
+let lastTempPassword = '';
+
+function showTempPassword({ username, email, password }) {
+  lastTempPassword = String(password || '');
+  document.getElementById('tpUser').textContent = username || '—';
+  document.getElementById('tpEmail').textContent = email || '—';
+  document.getElementById('tpValue').textContent = lastTempPassword || '—';
+  const box = document.getElementById('tempPassBox');
+  box.style.display = 'block';
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function hideTempPassword() {
+  lastTempPassword = '';
+  document.getElementById('tempPassBox').style.display = 'none';
+  document.getElementById('tpValue').textContent = '—';
+  document.getElementById('tpUser').textContent = '—';
+  document.getElementById('tpEmail').textContent = '—';
+}
+
+async function copyTempPassword() {
+  if (!lastTempPassword) return;
+  try {
+    await navigator.clipboard.writeText(lastTempPassword);
+    toast('✓ Password disalin');
+  } catch (e) {
+    toast('Gagal menyalin. Catat manual: ' + lastTempPassword, true);
+  }
+}
+
+function fmtDate(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10);
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+
+function fmtDateTime(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${fmtDate(v)} ${hm}`;
 }
 
 async function startEditUser(id) {
@@ -450,17 +535,36 @@ async function onCreateUser(e) {
   btn.disabled = true;
   btn.textContent = 'Membuat...';
   try {
-    const username = f.username.value.trim();
-    if (!/^[a-zA-Z0-9._-]+$/.test(username)) {
-      throw new Error('Username hanya boleh huruf, angka, titik, underscore, strip');
+    const username = f.username.value.trim().toLowerCase();
+    if (!/^[a-z0-9._-]{1,50}$/.test(username)) {
+      throw new Error('Username 1-50 karakter: huruf kecil, angka, titik, underscore, strip');
     }
-    await createUser({
+
+    const rawPw = f.password.value;
+    if (rawPw && rawPw.length < 10) {
+      throw new Error('Password awal minimal 10 karakter, atau kosongkan agar dibuat otomatis');
+    }
+
+    const res = await createUser({
       username,
-      password: f.password.value,
+      password: rawPw,
       full_name: f.full_name.value.trim(),
-      role: f.role.value
+      role: f.role.value,
+      must_change_password: true
     });
-    toast(`✓ User ${username} dibuat`);
+
+    if (res.temp_password) {
+      // Tampilkan SEKALI — admin wajib mencatat lalu menutup kotak
+      showTempPassword({
+        username: res.username,
+        email: res.email,
+        password: res.temp_password
+      });
+      toast(`✓ User ${res.username} dibuat — catat password sementaranya`);
+    } else {
+      toast(`✓ User ${res.username} dibuat (password diisi admin, wajib diganti user)`);
+    }
+
     f.reset();
     document.getElementById('emailPreview').textContent = 'username@sanno.local';
     await renderUsers();
