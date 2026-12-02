@@ -1,7 +1,32 @@
 // js/access.js
-import { getCurrentRole } from './auth.js';
+import { getCurrentRole, checkSessionState } from './auth.js';
 import { supabase } from './supabase-client.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
+
+// ============================================================
+// BANNER GANGGUAN KONEKSI (DNS / offline / server mati)
+//   Dipakai bila query/RPC Supabase gagal karena jaringan, supaya
+//   pengguna melihat pesan jelas, bukan halaman kosong tanpa penjelasan.
+//   Contoh pemicu: console "net::ERR_NAME_NOT_RESOLVED" pada
+//   rpc/get_my_permissions atau REST /page_access.
+// ============================================================
+let connBannerShown = false;
+
+export function showConnBanner(msg) {
+  if (connBannerShown || typeof document === 'undefined' || !document.body) return;
+  connBannerShown = true;
+  const bar = document.createElement('div');
+  bar.className = 'conn-banner';
+  const txt = document.createElement('span');
+  txt.textContent = msg || 'Koneksi ke server bermasalah. Periksa jaringan, lalu muat ulang.';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'Muat ulang';
+  btn.addEventListener('click', () => window.location.reload());
+  bar.append(txt, btn);
+  document.body.prepend(bar);
+  document.body.style.paddingTop = '44px';
+}
 
 // ============================================================
 // CACHE PAGE ACCESS
@@ -56,7 +81,35 @@ export async function requirePageAccess(pageName) {
     window.location.href = './index.html';
     return null;
   }
-  const allowed = await canAccess(pageName, role);
+
+  // v11.81 — status akun sebelum halaman dimuat:
+  //   * akun dinonaktifkan admin -> sesi dicabut, kembali ke login
+  //   * masih memakai password sementara -> wajib ganti dulu
+  try {
+    const state = await checkSessionState();
+    if (state.status === 'inactive') {
+      window.location.href = './index.html?msg=nonaktif';
+      return null;
+    }
+    if (state.status === 'ok' && state.account?.must_change_password) {
+      window.location.href = './ubah-password.html?wajib=1';
+      return null;
+    }
+  } catch (e) {
+    // Jangan blokir halaman hanya karena pemeriksaan status gagal
+    console.error('requirePageAccess(status akun):', e?.message || e);
+  }
+
+  let allowed = false;
+  try {
+    allowed = await canAccess(pageName, role);
+  } catch (e) {
+    // Gagal jaringan (DNS/offline): JANGAN redirect — kalau diarahkan ke
+    // dashboard yang juga butuh jaringan, halaman akan kosong/berputar.
+    console.error('requirePageAccess:', e?.message || e);
+    showConnBanner('Tidak bisa menghubungi server (jaringan/DNS). Halaman belum dimuat.');
+    return null;
+  }
   if (!allowed) {
     const fallback = await defaultPageFor(role);
     window.location.href = fallback && fallback !== pageName
@@ -82,7 +135,13 @@ export async function renderNav(navEl, activePage = null) {
   if (!role) return;
 
   // Preload paralel: permission + page_access
-  await Promise.all([preloadPermissions(), getAccessMap()]);
+  try {
+    await Promise.all([preloadPermissions(), getAccessMap()]);
+  } catch (e) {
+    console.error('renderNav:', e?.message || e);
+    showConnBanner('Menu belum bisa dimuat: koneksi ke server bermasalah.');
+    return;
+  }
 
   const menuDefs = [
     { page: 'dashboard',   href: './dashboard.html',   label: 'Dashboard',    perm: 'dashboard.view' },
@@ -128,5 +187,7 @@ export async function renderNav(navEl, activePage = null) {
       ? ` <span class="nav-badge">${approvalBadge}</span>`
       : '';
     return `<a href="${m.href}" class="${m.page === activePage ? 'active' : ''}">${m.label}${badge}</a>`;
-  }).join('');
+  }).join('')
+    // v11.81 — menu akun sendiri (ganti password) selalu tersedia
+    + `<a href="./ubah-password.html" class="${activePage === 'ubah-password' ? 'active' : ''}">Akun Saya</a>`;
 }

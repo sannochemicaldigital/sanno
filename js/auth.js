@@ -1,5 +1,19 @@
 // js/auth.js
+// v11.81 — login best practice: password sementara + wajib ganti sendiri
+//   * login() memberi pesan error yang jelas (bukan pesan mentah)
+//   * getAccount() membaca status akun (username, is_active,
+//     must_change_password, last_login_at) lewat RPC my_account()
+//   * changePassword() memanggil RPC self_change_password() — verifikasi
+//     password lama + kebijakan password dicek di SERVER
+//   * checkSessionState() dipakai js/access.js untuk menolak akun nonaktif
+//     dan memaksa ganti password sebelum halaman lain dipakai
 import { supabase } from './supabase-client.js';
+
+// Kebijakan password (selaras validasi server di SQL-v11.81)
+export const PASSWORD_MIN_LENGTH = 10;
+export const PASSWORD_POLICY_HINT =
+  'Minimal 10 karakter, harus memuat huruf dan angka, tidak boleh sama dengan ' +
+  'username atau password lama.';
 
 // ============================================================
 // CACHE ROLE
@@ -45,26 +59,180 @@ export function resetRoleCache() {
 }
 
 // ============================================================
+// CACHE STATUS AKUN (RPC my_account — SQL-v11.81)
+// ============================================================
+let accountCache = null;
+let accountLoading = null;
+
+function resetAccountCache() {
+  accountCache = null;
+  accountLoading = null;
+}
+
+/**
+ * Status akun user yang sedang login.
+ * @param {boolean} fresh true = abaikan cache (dipakai setelah ganti password)
+ * @returns {Promise<null|object>} { id, username, email, full_name, role,
+ *   is_active, must_change_password, last_login_at, password_changed_at,
+ *   temp_password_issued_at }
+ */
+export async function getAccount(fresh = false) {
+  if (fresh) resetAccountCache();
+  if (accountCache) return accountCache;
+  if (accountLoading) return accountLoading;
+
+  accountLoading = (async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return null;
+
+      const { data, error } = await supabase.rpc('my_account');
+      if (!error) {
+        const row = Array.isArray(data) ? data[0] : data;
+        accountCache = row || null;
+        return accountCache;
+      }
+
+      // Fallback: SQL-v11.81 belum dieksekusi / RPC gagal.
+      // Baca profil langsung; kolom baru bisa saja belum ada.
+      const { data: prof, error: pErr } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', session.user.id)
+        .single();
+      if (pErr) {
+        console.warn('getAccount:', error.message || error, '|', pErr.message);
+        return null;
+      }
+      accountCache = {
+        ...prof,
+        username: prof.username || String(prof.email || '').split('@')[0],
+        must_change_password: !!prof.must_change_password
+      };
+      return accountCache;
+    } finally {
+      accountLoading = null;
+    }
+  })();
+
+  return accountLoading;
+}
+
+/** true bila user masih memakai password sementara. */
+export async function isPasswordChangeRequired() {
+  const acc = await getAccount();
+  return acc?.must_change_password === true;
+}
+
+/**
+ * Cek sesi + status akun untuk guard halaman.
+ * @returns {Promise<{status:'ok'|'no-session'|'no-profile'|'inactive',account?:object}>}
+ */
+export async function checkSessionState() {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) return { status: 'no-session' };
+
+  const acc = await getAccount(true);
+  if (!acc) return { status: 'no-profile' };
+
+  if (acc.is_active === false) {
+    // Dinonaktifkan admin -> paksa keluar
+    resetRoleCache();
+    resetAccountCache();
+    try { await supabase.auth.signOut(); } catch (e) { /* abaikan */ }
+    return { status: 'inactive' };
+  }
+  return { status: 'ok', account: acc };
+}
+
+// ============================================================
 // AUTH
 // ============================================================
+
+/** Ubah error Supabase Auth menjadi pesan Bahasa Indonesia. */
+export function loginErrorMessage(err) {
+  const raw = String(err?.message || err || '');
+  const m = raw.toLowerCase();
+  if (m.includes('invalid login credentials') || m.includes('invalid_credentials')) {
+    return 'Username atau password salah.';
+  }
+  if (m.includes('email not confirmed')) {
+    return 'Akun belum dikonfirmasi. Hubungi admin.';
+  }
+  if (m.includes('too many') || m.includes('rate limit')) {
+    return 'Terlalu banyak percobaan login. Tunggu beberapa menit lalu coba lagi.';
+  }
+  if (m.includes('failed to fetch') || m.includes('network')) {
+    return 'Tidak bisa menghubungi server. Periksa koneksi internet lalu coba lagi.';
+  }
+  return raw || 'Gagal login. Coba lagi.';
+}
+
 export async function login(email, password) {
   let em = String(email || '').trim().toLowerCase();
   if (em && !em.includes('@')) em = em + '@sanno.local';
 
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: em,
-    password: String(password || '').trim()
-  });
-  if (error) throw error;
+  const pw = String(password ?? '');
+  const attempt = (pass) => supabase.auth.signInWithPassword({ email: em, password: pass });
+
+  let res = await attempt(pw);
+
+  // Kompatibilitas: akun lama yang password-nya pernah diketik dengan spasi
+  // di ujung (versi lama login melakukan trim). Coba sekali lagi tanpa spasi.
+  if (res.error && pw !== pw.trim() && pw.trim() !== '') {
+    const retry = await attempt(pw.trim());
+    if (!retry.error) res = retry;
+  }
+
+  if (res.error) throw new Error(loginErrorMessage(res.error));
 
   resetRoleCache();
-  return data.user;
+  resetAccountCache();
+
+  // Catat last_login_at (best effort, tidak menggagalkan login)
+  markLogin();
+
+  return res.data.user;
+}
+
+/** Catat last_login_at lewat RPC touch_login. Tidak pernah melempar error. */
+export function markLogin() {
+  Promise.resolve()
+    .then(() => supabase.rpc('touch_login'))
+    .catch(() => { /* diabaikan */ });
 }
 
 export async function logout() {
   resetRoleCache();
+  resetAccountCache();
   await supabase.auth.signOut();
   window.location.href = './index.html';
+}
+
+/**
+ * Ganti password sendiri (RPC self_change_password, SQL-v11.81).
+ * Server memverifikasi password lama + kebijakan password.
+ */
+export async function changePassword(oldPassword, newPassword) {
+  if (!oldPassword) throw new Error('Password lama wajib diisi');
+  if (String(newPassword || '').length < PASSWORD_MIN_LENGTH) {
+    throw new Error(`Password baru minimal ${PASSWORD_MIN_LENGTH} karakter`);
+  }
+
+  const { error } = await supabase.rpc('self_change_password', {
+    p_old_password: String(oldPassword),
+    p_new_password: String(newPassword)
+  });
+
+  if (error) {
+    if (error.code === 'PGRST202' || /could not find the function/i.test(error.message || '')) {
+      throw new Error('Fitur ganti password belum aktif di server (SQL v11.81 belum dijalankan).');
+    }
+    throw new Error(error.message || 'Gagal mengganti password');
+  }
+
+  // Paksa baca ulang status akun (must_change_password sudah false di server)
+  await getAccount(true);
 }
 
 export async function currentUser() {
