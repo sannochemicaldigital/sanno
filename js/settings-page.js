@@ -517,10 +517,12 @@ async function renderSalesPartners() {
       const s = salesMap[r.sales_id];
       const c = custMap[r.partner_id];
       if (!s || !c) return '';
+      // Partner lama bisa `code` NULL → tampilkan nama saja, tanpa " — " menggantung.
+      const cLabel = esc(c.code ? `${c.code} — ${c.name}` : c.name);
       return `
         <tr style="border-bottom:1px solid #eef0f3;">
           <td style="padding:8px;">${esc(s.full_name || s.email)}</td>
-          <td style="padding:8px;">${esc(c.code || '')} — ${esc(c.name)}</td>
+          <td style="padding:8px;">${cLabel}</td>
           <td style="padding:8px;text-align:center;">
             <button class="btn btn-danger" style="padding:4px 10px;font-size:12px;"
                     data-del="${r.id}">Hapus</button>
@@ -538,7 +540,7 @@ async function renderSalesPartners() {
           </select>
           <select id="newPartnerId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
             <option value="">— pilih pelanggan —</option>
-            ${customers.map(c => `<option value="${c.id}">${esc(c.code || '')} — ${esc(c.name)}</option>`).join('')}
+            ${customers.map(c => `<option value="${c.id}">${esc(c.code ? `${c.code} — ${c.name}` : c.name)}</option>`).join('')}
           </select>
         </div>
         <button class="btn btn-primary" style="padding:8px 14px;font-size:13px;" id="saveRelationBtn">Tambah Relasi</button>

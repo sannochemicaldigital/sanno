@@ -14,7 +14,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.77.1';
+const BUILD = 'v11.77.2';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -120,7 +120,9 @@ async function loadMaster() {
   sel.innerHTML = '<option value="">— pilih pelanggan —</option>' +
     visiblePartners.map(p => {
       const tanda = p.type === 'both' ? ' (customer &amp; vendor)' : '';
-      return `<option value="${p.id}">${esc(p.code || '')} — ${esc(p.name)}${tanda}</option>`;
+      // Banyak partner lama `code`-nya NULL → jangan render " — Nama" yang menggantung.
+      const label = esc(p.code ? `${p.code} — ${p.name}` : p.name);
+      return `<option value="${p.id}">${label}${tanda}</option>`;
     }).join('');
 }
 
