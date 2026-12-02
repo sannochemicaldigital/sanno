@@ -11,6 +11,14 @@ import {
 import { supabase } from './supabase-client.js';
 
 // ============================================================
+// BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
+// sales-order.html supaya browser tidak memakai modul lama.
+// ============================================================
+const BUILD = 'v11.77.0';
+document.body.dataset.build = BUILD;
+console.log('[sales-order-page] build', BUILD);
+
+// ============================================================
 // STATE
 // ============================================================
 const state = {
@@ -106,11 +114,14 @@ async function loadMaster() {
   }
   state.partners = visiblePartners;
 
+  // v11.77 — partner type 'both' (customer & vendor) ikut tampil; diberi tanda
+  // supaya user tahu partner itu juga terdaftar sebagai vendor.
   const sel = document.getElementById('partnerSelect');
   sel.innerHTML = '<option value="">— pilih pelanggan —</option>' +
-    visiblePartners.map(p =>
-      `<option value="${p.id}">${esc(p.code || '')} — ${esc(p.name)}</option>`
-    ).join('');
+    visiblePartners.map(p => {
+      const tanda = p.type === 'both' ? ' (customer &amp; vendor)' : '';
+      return `<option value="${p.id}">${esc(p.code || '')} — ${esc(p.name)}${tanda}</option>`;
+    }).join('');
 }
 
 // ============================================================

@@ -192,6 +192,13 @@ async function onSubmitAccount(e) {
 // ============================================================
 // PARTNERS
 // ============================================================
+// v11.77 — label tipe partner (production punya 'both' = customer + vendor)
+const PARTNER_TYPE_LABEL = {
+  customer: 'Customer',
+  vendor: 'Vendor',
+  both: 'Customer & Vendor',
+  third_party: 'Pihak Ketiga'
+};
 async function renderPartners() {
   const tb = document.getElementById('tbody-partners');
   try {
@@ -200,7 +207,7 @@ async function renderPartners() {
       <tr data-partner-id="${p.id}">
         <td data-label="Kode">${esc(p.code || '—')}</td>
         <td data-label="Nama">${esc(p.name)}</td>
-        <td data-label="Tipe">${esc(p.type)}</td>
+        <td data-label="Tipe">${esc(PARTNER_TYPE_LABEL[p.type] || p.type)}</td>
         <td data-label="Telepon">${esc(p.phone || '—')}</td>
         <td data-label="Email">${esc(p.email || '—')}</td>
         <td data-label="Aksi">

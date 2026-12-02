@@ -484,9 +484,11 @@ async function renderSalesPartners() {
       .from('profiles').select('id, email, full_name, role').eq('role', 'sales');
     if (sErr) throw sErr;
 
+    // v11.77 — partner type 'both' juga customer, jadi harus bisa dipasangkan
+    // ke user sales (kalau tidak, sales tidak bisa membuat SO untuk pelanggan both)
     const { data: customers, error: cErr } = await supabase
       .from('partners').select('id, code, name')
-      .eq('type', 'customer').eq('is_active', true).order('name');
+      .in('type', ['customer', 'both']).eq('is_active', true).order('name');
     if (cErr) throw cErr;
 
     const { data: relations, error: rErr } = await supabase
