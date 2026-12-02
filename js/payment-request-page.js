@@ -23,10 +23,16 @@ import {
   listHoldingAccounts,
   listLineAccounts,
   listCurrencies,
-  getExchangeRate
+  getExchangeRate,
+  getVendorRequestInfo,
+  listPayableInvoices,
+  createVendorPaymentRequest,
+  saveVendorPaymentRequest,
+  executeVendorPaymentRequest,
+  unpostVendorPaymentRequest
 } from './payment-request.js';
 
-const BUILD = 'v11.75.0';
+const BUILD = 'v11.76.0';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -47,8 +53,14 @@ const state = {
   detail: null,
   preview: null,
   formId: null,
-  saving: false
+  saving: false,
+  // SQL-v11.76 — pembayaran hutang vendor
+  invoices: [],          // invoice hutang belum lunas (cache)
+  invoicesLoaded: false,
+  vendorMap: new Map(),  // request_id -> {pr_type, invoice_no, ...}
+  vendorInfo: null       // data vendor PR yang sedang dibuka di detail
 };
+
 
 // ---------------- helper tampilan (pola sama dengan cash-opname-page) ----------------
 function toast(msg, isError = false) {
@@ -154,6 +166,16 @@ function statusBadge(status) {
     ? 'Buat payment request baru'
     : 'Butuh izin finance.payment_request.create';
 
+  // SQL-v11.76 — tombol pengajuan pembayaran hutang vendor (izin sama: create)
+  const btnNewVendor = document.getElementById('btnNewVendor');
+  if (btnNewVendor) {
+    btnNewVendor.style.display = state.perms.create ? '' : 'none';
+    btnNewVendor.title = state.perms.create
+      ? 'Ajukan pembayaran hutang vendor (1 PR = 1 invoice)'
+      : 'Butuh izin finance.payment_request.create';
+  }
+
+
   wireEvents();
   await loadMaster();
   await loadList(true);
@@ -213,6 +235,34 @@ function wireEvents() {
     byId('previewCard').style.display = 'none';
   });
   byId('btnConfirmExecute').addEventListener('click', onExecuteConfirm);
+
+  // ---- pembayaran hutang vendor (SQL-v11.76) ----
+  byId('btnNewVendor').addEventListener('click', () => openVendorForm(null));
+  byId('vCancelBtn').addEventListener('click', () => {
+    byId('vendorCard').style.display = 'none';
+    state.formId = null;
+  });
+  byId('vendorForm').addEventListener('submit', (ev) => onVendorSave(ev, false));
+  byId('vSaveSubmitBtn').addEventListener('click', (ev) => onVendorSave(ev, true));
+  byId('vSourceAccount').addEventListener('change', () => {
+    updateVendorSourceHint();
+    recalcVendor();
+  });
+  byId('vInvoiceSearch').addEventListener('input', () => fillInvoiceOptions(null));
+  byId('vInvoice').addEventListener('change', () => {
+    // ganti invoice -> jumlah kembali otomatis ke sisa invoice baru
+    const amt = document.getElementById('vAmount');
+    amt.value = '';
+    amt.dataset.touched = '';
+    recalcVendor();
+  });
+  byId('vAmount').addEventListener('input', () => {
+    // begitu user mengetik, jangan isi ulang otomatis (kecuali dikosongkan)
+    const el = document.getElementById('vAmount');
+    el.dataset.touched = el.value.trim() ? '1' : '';
+    recalcVendor();
+  });
+  byId('vRateBuy').addEventListener('input', recalcVendor);
 }
 
 // ---------------- master data ----------------
@@ -253,6 +303,13 @@ async function loadMaster() {
 
   document.getElementById('fSourceRate').disabled = true;
   document.getElementById('fHoldingRate').disabled = true;
+
+  // SQL-v11.76 — bank sumber untuk form pembayaran hutang (daftar sama)
+  const selVSrc = document.getElementById('vSourceAccount');
+  if (selVSrc) {
+    selVSrc.innerHTML = '<option value="">— pilih akun kas/bank —</option>'
+      + state.sources.map(a => `<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('');
+  }
 }
 
 function accountOptions(selected) {
@@ -307,7 +364,7 @@ function updateHoldingHint() {
 
 // ---------------- daftar ----------------
 async function loadList(reset = true) {
-  if (reset) { state.offset = 0; state.rows = []; }
+  if (reset) { state.offset = 0; state.rows = []; state.vendorMap.clear(); }
   const btnMore = document.getElementById('btnMore');
   btnMore.disabled = true;
   try {
@@ -324,6 +381,7 @@ async function loadList(reset = true) {
     state.rows = reset ? rows : state.rows.concat(add);
     state.hasMore = rows.length === PAGE_SIZE;
     state.offset += rows.length;
+    await mergeVendorFlags(state.rows);
     renderList();
   } catch (e) {
     let msg = errMsg(e);
@@ -339,6 +397,26 @@ async function loadList(reset = true) {
   }
 }
 
+// SQL-v11.76 — tandai baris daftar yang merupakan PR pembayaran hutang.
+// list_payment_requests belum mengembalikan pr_type / invoice_no, jadi kolom
+// tambahan diambil sekali untuk semua baris yang belum ada di cache.
+async function mergeVendorFlags(rows) {
+  const need = (rows || []).filter(r => !state.vendorMap.has(Number(r.request_id)));
+  if (!need.length) return;
+  try {
+    const info = await getVendorRequestInfo(need.map(r => r.request_id));
+    info.forEach(v => state.vendorMap.set(Number(v.id), v));
+  } catch (e) {
+    console.warn('[payment-request-page] gagal memuat tipe PR:', errMsg(e));
+    return;
+  }
+  // PR yang tidak muncul di hasil = PR biasa (dianggap 'general').
+  need.forEach(r => {
+    const id = Number(r.request_id);
+    if (!state.vendorMap.has(id)) state.vendorMap.set(id, { id, pr_type: 'general' });
+  });
+}
+
 function renderList() {
   const tb = document.getElementById('tbodyList');
   if (!state.rows.length) {
@@ -346,12 +424,18 @@ function renderList() {
   } else {
     tb.innerHTML = state.rows.map(r => {
       const active = Number(r.request_id) === Number(state.currentId);
+      const v = state.vendorMap.get(Number(r.request_id));
+      const isVendor = !!v && v.pr_type === 'vendor_payment';
       return `<tr data-id="${r.request_id}" style="cursor:pointer;${active ? 'background:#eff6ff;' : ''}">
-        <td data-label="No. PR"><b>${esc(r.pr_no)}</b></td>
+        <td data-label="No. PR"><b>${esc(r.pr_no)}</b>
+          ${isVendor ? '<div style="margin-top:2px;"><span style="background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;">Hutang</span></div>' : ''}
+        </td>
         <td data-label="Tanggal">${fmtDate(r.pr_date)}</td>
         <td data-label="Dibutuhkan">${r.needed_date ? fmtDate(r.needed_date) : '—'}</td>
         <td data-label="Status">${statusBadge(r.status)}</td>
-        <td data-label="Penerima">${esc(r.payee || '—')}</td>
+        <td data-label="Penerima">${esc(r.payee || '—')}
+          ${isVendor && v.invoice_no ? `<div style="font-size:11px;color:#6b7280;">Inv. ${esc(v.invoice_no)}</div>` : ''}
+        </td>
         <td data-label="Kategori">${esc(r.category || '—')}</td>
         <td data-label="Sumber Dana">${r.source_account_code
           ? `${esc(r.source_account_code)} ${esc(r.source_account_name || '')}` : '—'}</td>
@@ -622,6 +706,9 @@ async function openForm(id = null) {
     ? 'Ubah Payment Request (draft)'
     : 'Payment Request Baru';
   document.getElementById('formCard').style.display = '';
+  // SQL-v11.76 — pastikan form pembayaran hutang tidak tertinggal terbuka
+  const vc = document.getElementById('vendorCard');
+  if (vc) vc.style.display = 'none';
 
   if (id) {
     try {
@@ -779,10 +866,311 @@ async function onSave(ev) {
   }
 }
 
-// ---------------- detail ----------------
+// ---------------- form pembayaran hutang vendor (SQL-v11.76) ----------------
+async function ensureInvoices(force = false) {
+  if (state.invoicesLoaded && !force) return;
+  try {
+    state.invoices = await listPayableInvoices();
+    state.invoicesLoaded = true;
+  } catch (e) {
+    state.invoices = [];
+    throw e;
+  }
+}
+
+function vendorInvoicesFiltered() {
+  const termEl = document.getElementById('vInvoiceSearch');
+  const term = (termEl ? termEl.value : '').trim().toLowerCase();
+  const list = state.invoices || [];
+  if (!term) return list;
+  return list.filter(i =>
+    String(i.invoice_no || '').toLowerCase().includes(term) ||
+    String(i.partner_name || '').toLowerCase().includes(term));
+}
+
+function vendorInvoice() {
+  const sel = document.getElementById('vInvoice');
+  const no = sel ? sel.value : '';
+  if (!no) return null;
+  return (state.invoices || []).find(i => String(i.invoice_no) === String(no)) || null;
+}
+
+function fillInvoiceOptions(selected) {
+  const sel = document.getElementById('vInvoice');
+  const hint = document.getElementById('vInvoiceHint');
+  if (!sel) return;
+  const list = vendorInvoicesFiltered();
+  const keep = selected !== null && selected !== undefined && selected !== ''
+    ? String(selected)
+    : String(sel.value || '');
+  sel.innerHTML = '<option value="">— pilih invoice hutang —</option>' + list.map(i =>
+    `<option value="${esc(i.invoice_no)}">${esc(i.invoice_no)} — ${esc(i.partner_name || '')}`
+    + ` (${esc(i.currency)} · sisa ${fmt(i.sisa)})</option>`
+  ).join('');
+  if (keep && list.some(i => String(i.invoice_no) === keep)) sel.value = keep;
+  if (hint) {
+    hint.innerHTML = list.length
+      ? `${list.length} invoice belum lunas${list.length === (state.invoices || []).length ? '' : ' (hasil pencarian)'}.`
+      : 'Tidak ada invoice belum lunas yang cocok.';
+  }
+}
+
+function updateVendorSourceHint() {
+  const code = document.getElementById('vSourceAccount').value;
+  const box = document.getElementById('vSourceBalance');
+  if (!box) return;
+  if (!code) { box.textContent = ''; return; }
+  const a = state.sources.find(x => x.code === code);
+  if (!a) { box.textContent = ''; return; }
+  box.innerHTML = `Saldo buku: <b>Rp ${esc(fmt(a.balance))}</b>`
+    + (a.balance < 0 ? ' <span style="color:#991b1b;">(minus)</span>' : '');
+}
+
+// Ringkasan invoice terpilih + pratinjau 3 sisi (Dr hutang, selisih kurs, Cr bank).
+function recalcVendor() {
+  const infoBox = document.getElementById('vInvoiceInfo');
+  const sumBox  = document.getElementById('vSummary');
+  const rateWrap = document.getElementById('vRateWrap');
+  if (!infoBox || !sumBox || !rateWrap) return;
+
+  const inv = vendorInvoice();
+  if (!inv) {
+    infoBox.style.display = 'none';
+    infoBox.innerHTML = '';
+    sumBox.style.display = 'none';
+    sumBox.innerHTML = '';
+    rateWrap.style.display = 'none';
+    document.getElementById('vAmountCur').textContent = '—';
+    return;
+  }
+
+  const cur      = String(inv.currency || 'IDR').toUpperCase();
+  const isUsd    = cur === 'USD';
+  const bookRate = Number(inv.exchange_rate || 1) || 1;
+  const amountEl = document.getElementById('vAmount');
+  if (!amountEl.value && amountEl.dataset.touched !== '1' && Number(inv.sisa) > 0) {
+    amountEl.value = numInput(inv.sisa);
+  }
+
+  const amount  = Number(amountEl.value || 0);
+  const rateIn  = Number(document.getElementById('vRateBuy').value || 0);
+  const buyRate = isUsd ? rateIn : 1;
+  const total   = Math.round((Number(inv.sisa) + Number(inv.paid_amount || 0)) * 100) / 100;
+  const idrBook = Math.round(amount * bookRate * 100) / 100;
+  const idrBuy  = Math.round(amount * (isUsd ? buyRate : 1) * 100) / 100;
+  const selisih = Math.round((idrBuy - idrBook) * 100) / 100;
+
+  rateWrap.style.display = isUsd ? '' : 'none';
+  document.getElementById('vAmountCur').textContent = cur;
+
+  infoBox.style.display = '';
+  infoBox.innerHTML = `
+    <div><b>${esc(inv.invoice_no)}</b> · ${esc(inv.partner_name || '—')} · ${esc(cur)}
+      · status ${esc(inv.status || '—')}</div>
+    <div>Jatuh tempo <b>${inv.due_date ? fmtDate(inv.due_date) : '—'}</b>
+      · total invoice ${fmt(total)} ${esc(cur)}
+      · sudah dibayar ${fmt(inv.paid_amount)} ${esc(cur)}
+      · <b>sisa hutang ${fmt(inv.sisa)} ${esc(cur)}</b></div>
+    <div>Kurs buku invoice ${fmt(bookRate)}${isUsd
+      ? ` &middot; kurs beli ${buyRate > 0 ? fmt(buyRate) : '<span style="color:#991b1b;">(isi)</span>'}`
+      : ''}</div>`;
+
+  sumBox.style.display = '';
+  const acctCode = isUsd ? '2-1101' : '2-1100';
+  const acctName = isUsd ? 'Hutang Dagang USD' : 'Hutang Dagang';
+  const over = amount > Number(inv.sisa) + 0.01;
+  sumBox.innerHTML = `
+    <div style="font-weight:600;margin-bottom:2px;">Pratinjau jurnal saat dieksekusi</div>
+    <div>Dr <b>${acctCode} ${acctName}</b> — pelunasan ${esc(inv.invoice_no)}:
+      <b>${fmt(amount)} ${esc(cur)}</b> = Rp ${fmt(idrBook)}</div>
+    ${isUsd && selisih !== 0
+      ? `<div>${selisih > 0 ? 'Dr' : 'Cr'} <b>5-9100 Beban Selisih Kurs</b> Rp ${fmt(Math.abs(selisih))}
+           <span style="color:#6b7280;">(${selisih > 0 ? 'rugi' : 'laba'} kurs: kurs beli ${fmt(buyRate)} vs buku ${fmt(bookRate)})</span></div>`
+      : ''}
+    <div>Cr <b>${esc(document.getElementById('vSourceAccount').value || 'bank sumber')}</b>:
+      <b>${fmt(amount)} ${esc(cur)}</b> = Rp ${fmt(idrBuy)}</div>
+    ${over ? '<div style="color:#991b1b;">Jumlah melebihi sisa hutang — server akan menolak.</div>' : ''}
+    ${isUsd && !(buyRate > 0) ? '<div style="color:#991b1b;">Kurs beli wajib diisi untuk invoice USD.</div>' : ''}
+    ${amount <= 0 ? '<div style="color:#991b1b;">Jumlah bayar belum diisi.</div>' : ''}`;
+}
+
+// Buka form pengajuan pembayaran hutang (baru atau ubah draft).
+async function openVendorForm(id = null) {
+  if (!state.perms.create) {
+    toast('Anda tidak punya izin membuat payment request.', true);
+    return;
+  }
+  state.formId = id ? Number(id) : null;
+
+  if (!state.sources.length || !state.currencies.length) await loadMaster();
+  if (!state.sources.length) {
+    toast('Daftar akun kas/bank belum termuat — cek koneksi lalu "Muat ulang".', true);
+    return;
+  }
+
+  try {
+    await ensureInvoices(true);
+  } catch (e) {
+    toast('Gagal memuat invoice hutang: ' + errMsg(e), true);
+    return;
+  }
+
+  // reset form
+  document.getElementById('vPrDate').value = todayISO();
+  document.getElementById('vNeededDate').value = '';
+  document.getElementById('vSourceAccount').value = '';
+  document.getElementById('vSourceBalance').textContent = '';
+  document.getElementById('vInvoiceSearch').value = '';
+  document.getElementById('vAmount').value = '';
+  document.getElementById('vAmount').dataset.touched = '';
+  document.getElementById('vRateBuy').value = '';
+  document.getElementById('vNotes').value = '';
+  document.getElementById('vInvoiceInfo').style.display = 'none';
+  document.getElementById('vSummary').style.display = 'none';
+  document.getElementById('vRateWrap').style.display = 'none';
+  document.getElementById('vAmountCur').textContent = '—';
+  document.getElementById('vFormTitle').textContent = id
+    ? 'Ubah Pengajuan Pembayaran Hutang (draft)'
+    : 'Ajukan Pembayaran Hutang Vendor';
+  document.getElementById('formCard').style.display = 'none';
+  document.getElementById('vendorCard').style.display = '';
+
+  if (id) {
+    try {
+      const res = await getPaymentRequest(id);
+      const h = res.header || {};
+      if (h.status !== 'draft') {
+        toast('Hanya pengajuan pembayaran hutang berstatus draft yang bisa diubah.', true);
+        document.getElementById('vendorCard').style.display = 'none';
+        state.formId = null;
+        return;
+      }
+      document.getElementById('vPrDate').value = String(h.pr_date || '').slice(0, 10);
+      document.getElementById('vNeededDate').value =
+        h.needed_date ? String(h.needed_date).slice(0, 10) : '';
+      document.getElementById('vSourceAccount').value = h.source_account_code || '';
+      document.getElementById('vNotes').value = h.notes || '';
+
+      const info = await getVendorRequestInfo([id]);
+      const v = info[0] || null;
+      if (v && v.pr_type === 'vendor_payment' && v.invoice_no) {
+        // Invoice bisa sudah tidak ada di cache (mis. statusnya berubah) —
+        // tambahkan supaya tetap tampil dan bisa disimpan ulang.
+        if (!state.invoices.some(i => String(i.invoice_no) === String(v.invoice_no))) {
+          state.invoices.unshift({
+            id: v.invoice_id,
+            invoice_no: v.invoice_no,
+            currency: String(h.source_currency || 'IDR').trim().toUpperCase() || 'IDR',
+            exchange_rate: Number(v.invoice_rate_book || 1) || 1,
+            sisa: Number(v.invoice_amount || 0),
+            paid_amount: 0,
+            partner_name: h.payee || '',
+            due_date: h.needed_date || null,
+            status: 'draft'
+          });
+        }
+        fillInvoiceOptions(v.invoice_no);
+        document.getElementById('vAmount').value = numInput(v.invoice_amount);
+        document.getElementById('vAmount').dataset.touched = '1';
+        document.getElementById('vRateBuy').value =
+          Number(v.invoice_rate_buy || 0) > 1 ? numInput(v.invoice_rate_buy) : '';
+      }
+      updateVendorSourceHint();
+    } catch (e) {
+      toast(errMsg(e), true);
+      document.getElementById('vendorCard').style.display = 'none';
+      state.formId = null;
+      return;
+    }
+  } else {
+    fillInvoiceOptions('');
+  }
+
+  recalcVendor();
+  document.getElementById('vendorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// Simpan (dan opsional submit) pengajuan pembayaran hutang.
+async function onVendorSave(ev, submitAfter = false) {
+  if (ev && ev.preventDefault) ev.preventDefault();
+  if (state.saving) return;
+
+  const btn = document.getElementById(submitAfter ? 'vSaveSubmitBtn' : 'vSaveBtn');
+  const prDate = document.getElementById('vPrDate').value;
+  if (!prDate) { toast('Tanggal PR wajib diisi.', true); return; }
+
+  const sourceCode = document.getElementById('vSourceAccount').value;
+  if (!sourceCode) { toast('Bank sumber dana wajib dipilih.', true); return; }
+
+  const inv = vendorInvoice();
+  if (!inv) { toast('Pilih invoice hutang yang akan dibayar.', true); return; }
+
+  const amount = Number(document.getElementById('vAmount').value || 0);
+  if (!(amount > 0)) { toast('Jumlah bayar harus lebih besar dari 0.', true); return; }
+  if (amount > Number(inv.sisa) + 0.01) {
+    toast(`Jumlah melebihi sisa hutang invoice (${inv.currency} ${fmt(inv.sisa)}).`, true);
+    return;
+  }
+
+  const isUsd = String(inv.currency).toUpperCase() === 'USD';
+  const rateBuy = isUsd ? Number(document.getElementById('vRateBuy').value || 0) : 1;
+  if (isUsd && !(rateBuy > 0)) {
+    toast('Kurs beli (rupiah per USD) wajib diisi untuk invoice USD.', true);
+    return;
+  }
+
+  const payload = {
+    pr_date: prDate,
+    needed_date: document.getElementById('vNeededDate').value || null,
+    source_account_code: sourceCode,
+    invoice_no: inv.invoice_no,
+    amount,
+    exchange_rate_buy: isUsd ? rateBuy : 1,
+    notes: document.getElementById('vNotes').value.trim() || null
+  };
+
+  state.saving = true;
+  btn.disabled = true;
+  try {
+    const res = state.formId
+      ? await saveVendorPaymentRequest(state.formId, payload)
+      : await createVendorPaymentRequest(payload);
+    const newId = Number(res && res.request_id);
+    toast(`${res.pr_no || 'PR'} tersimpan — invoice ${res.invoice_no || inv.invoice_no} `
+      + `(${inv.currency} ${fmt(amount)}).`);
+
+    if (submitAfter && newId) {
+      await submitPaymentRequest(newId);
+      toast(`${res.pr_no} disubmit untuk persetujuan.`);
+    }
+
+    document.getElementById('vendorCard').style.display = 'none';
+    state.formId = null;
+    state.invoicesLoaded = false;   // sisa hutang bisa berubah setelah eksekusi
+    state.vendorMap.clear();
+    await loadList(true);
+    if (newId) await openDetail(newId);
+  } catch (e) {
+    toast(errMsg(e), true);
+  } finally {
+    state.saving = false;
+    btn.disabled = false;
+  }
+}
+
 async function openDetail(id) {
   try {
-    const res = await getPaymentRequest(id);
+    // SQL-v11.76 — PR pembayaran hutang: ambil juga kolom invoice/vendor.
+    const [res, vinfo] = await Promise.all([
+      getPaymentRequest(id),
+      getVendorRequestInfo([id]).catch((e) => {
+        console.warn('[payment-request-page] vendor info:', errMsg(e));
+        return [];
+      })
+    ]);
+    const v = (vinfo || [])[0] || null;
+    state.vendorInfo = v && v.pr_type === 'vendor_payment' ? v : null;
+
     state.currentId = Number(id);
     state.detail = res;
     state.preview = null;
@@ -791,6 +1179,7 @@ async function openDetail(id) {
     renderList();
     document.getElementById('detailCard').style.display = '';
     document.getElementById('detailCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
   } catch (e) {
     toast(errMsg(e), true);
   }
@@ -823,6 +1212,25 @@ function renderDetail() {
         </div>`
     : '';
 
+  // ---- pembayaran hutang vendor (SQL-v11.76) ----
+  const v = state.vendorInfo;
+  const vCur = String(h.source_currency || 'IDR').trim().toUpperCase() || 'IDR';
+  const vendorHtml = v
+    ? `<div style="margin-top:8px;padding:10px 12px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;font-size:13px;line-height:1.75;">
+        <div style="font-weight:600;">Pembayaran hutang vendor</div>
+        <div>Invoice <b>${esc(v.invoice_no || '—')}</b> &middot; vendor <b>${esc(h.payee || '—')}</b></div>
+        <div>Jumlah bayar <b>${fmt(v.invoice_amount)} ${esc(vCur)}</b>
+          ${Number(v.invoice_rate_buy || 1) > 1 ? `@ kurs beli ${fmt(v.invoice_rate_buy)}` : ''}
+          = <b>Rp ${fmt(v.invoice_amount_idr)}</b>
+          ${Number(v.invoice_rate_book || 1) > 0
+            ? `<span style="color:#6b7280;">(kurs buku invoice ${fmt(v.invoice_rate_book)})</span>` : ''}</div>
+        ${v.vendor_payment_no
+          ? `<div>Pembayaran hutang: <b>${esc(v.vendor_payment_no)}</b> — sisa hutang invoice
+               sudah dikurangi saat eksekusi.</div>`
+          : '<div style="color:#6b7280;">Sisa hutang invoice baru berkurang setelah PR dieksekusi.</div>'}
+      </div>`
+    : '';
+
   document.getElementById('detailHeader').innerHTML = `
     <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;">
       <div style="min-width:260px;">
@@ -841,6 +1249,7 @@ function renderDetail() {
         </div>
         ${srcNative}
         ${holdHtml}
+        ${vendorHtml}
         <div style="font-size:12px;color:#6b7280;margin-top:6px;">
           Dibuat ${esc(h.created_by_name || '—')} &middot; ${fmtDateTime(h.created_at)}<br>
           Submit ${esc(h.submitted_by_name || '—')} &middot; ${fmtDateTime(h.submitted_at)}<br>
@@ -886,6 +1295,10 @@ function renderDetail() {
     </tr>`;
 
   const note = [];
+  if (state.vendorInfo) {
+    note.push('PR pembayaran hutang: eksekusi membuat pembayaran PAY-YYYYMM-NNNN dan '
+      + 'mengurangi sisa hutang invoice; unpost mengembalikan sisa hutang tersebut.');
+  }
   if (h.period_locked) note.push('Periode ' + String(h.pr_date || '').slice(0, 7) + ' sudah dikunci — eksekusi diblokir.');
   if (h.status === 'executed') note.push('Jurnal sudah diposting. Untuk membatalkan, gunakan Unpost (membuat jurnal reversal).');
   if (h.status === 'approved') note.push('Sudah disetujui. Klik Pratinjau Jurnal untuk melihat baris debit/kredit sebelum posting.');
@@ -929,6 +1342,17 @@ function exportDetailCSV() {
   rows.push(['Sumber dana', `${h.source_account_code || ''} ${h.source_account_name || ''}`.trim()]);
   rows.push(['Mata uang sumber', srcCur]);
   if (srcCur !== 'IDR') rows.push(['Kurs sumber', Number(h.source_rate || 1)]);
+  // pembayaran hutang vendor (SQL-v11.76)
+  const vv = state.vendorInfo;
+  if (vv) {
+    rows.push(['Tipe', 'Pembayaran Hutang Vendor']);
+    rows.push(['Invoice hutang', vv.invoice_no || '']);
+    rows.push([`Jumlah bayar (${srcCur})`, Number(vv.invoice_amount || 0)]);
+    if (Number(vv.invoice_rate_buy || 1) > 1) rows.push(['Kurs beli', Number(vv.invoice_rate_buy)]);
+    rows.push(['Kurs buku invoice', Number(vv.invoice_rate_book || 1)]);
+    rows.push(['Nilai rupiah keluar', Number(vv.invoice_amount_idr || 0)]);
+    if (vv.vendor_payment_no) rows.push(['Pembayaran hutang (PAY)', vv.vendor_payment_no]);
+  }
   rows.push(['Saldo buku sumber', Number(h.source_balance ?? sum.source_balance ?? 0)]);
   // akun penampung (SQL-v11.74)
   const holdCurCsv = String(h.holding_currency || 'IDR').trim().toUpperCase() || 'IDR';
@@ -1002,7 +1426,7 @@ function renderActions() {
     add('cancel', 'Batalkan', 'btn-secondary');
   }
   if (h.status === 'approved' && state.perms.execute) {
-    add('preview', 'Pratinjau Jurnal', 'btn-primary');
+    add('preview', state.vendorInfo ? 'Pratinjau & Posting' : 'Pratinjau Jurnal', 'btn-primary');
   }
   if (h.status === 'executed') {
     if (h.journal_id) add('view-journal', 'Lihat Jurnal', 'btn-secondary');
@@ -1016,7 +1440,10 @@ function renderActions() {
   }
   // Hapus: superadmin boleh semua status (SQL-v11.54.4 — jurnal ikut terhapus);
   // role lain tetap hanya draft/cancelled tanpa jurnal (aturan DB v11.54).
-  if (state.perms.create) {
+  // v11.76 — PR pembayaran hutang yang SUDAH dieksekusi tidak boleh dihapus:
+  // gunakan Unpost agar alokasi pembayaran & sisa hutang invoice ikut kembali.
+  const vendorExecuted = !!state.vendorInfo && h.status === 'executed';
+  if (state.perms.create && !vendorExecuted) {
     if (state.isSuperadmin) {
       add('delete', h.journal_id ? 'Hapus (paksa)' : 'Hapus', 'btn-danger');
     } else if (h.status === 'draft' || h.status === 'cancelled') {
@@ -1049,7 +1476,12 @@ async function onAction(act) {
   if (!h || !id) return;
 
   try {
-    if (act === 'edit') { openForm(id); return; }
+    if (act === 'edit') {
+      // SQL-v11.76 — PR pembayaran hutang pakai form khusus
+      if (state.vendorInfo) { await openVendorForm(id); return; }
+      openForm(id);
+      return;
+    }
 
     if (act === 'print') {
       window.open(`./payment-request-print.html?id=${id}`, '_blank');
@@ -1107,6 +1539,22 @@ async function onAction(act) {
     }
 
     if (act === 'unpost') {
+      // SQL-v11.76 — PR pembayaran hutang: reversal lewat delete_purchase_payment
+      // supaya sisa hutang invoice ikut kembali.
+      if (state.vendorInfo) {
+        if (!confirm(
+          `Unpost ${h.pr_no}?\n\nPembayaran ${state.vendorInfo.vendor_payment_no || ''} untuk invoice ` +
+          `${state.vendorInfo.invoice_no || ''} akan di-reversal dan sisa hutang invoice kembali.`
+        )) return;
+        const reasonV = prompt('Alasan unpost (opsional):', '');
+        if (reasonV === null) return;
+        const outV = await unpostVendorPaymentRequest(id, reasonV.trim() || null);
+        toast(`Unpost selesai. Jurnal reversal: ${outV.reversal_journal_no || '(dibuat)'}.`);
+        state.invoicesLoaded = false;
+        state.vendorMap.clear();
+        await refreshDetail(id);
+        return;
+      }
       if (!confirm(`Unpost ${h.pr_no}? Jurnal ${h.journal_no || ''} akan dibuat jurnal REVERSAL (tanggal hari ini) dan status menjadi cancelled.`)) return;
       const reason = prompt('Alasan unpost (opsional):', '');
       if (reason === null) return;
@@ -1145,8 +1593,10 @@ async function onAction(act) {
     }
 
     if (act === 'preview') {
+      if (state.vendorInfo) { showVendorPreview(); return; }
       const pv = await previewPaymentRequest(id);
       state.preview = pv;
+      setPreviewIntro(false);
       renderPreview();
       return;
     }
@@ -1156,6 +1606,111 @@ async function onAction(act) {
 }
 
 // ---------------- pratinjau (dry run) + eksekusi ----------------
+// Teks pengantar kartu pratinjau — dibedakan PR biasa vs pembayaran hutang.
+function setPreviewIntro(isVendor) {
+  const el = document.getElementById('previewIntro');
+  if (!el) return;
+  el.innerHTML = isVendor
+    ? 'Belum ada yang diposting. Saat dieksekusi, server memanggil RPC pembayaran hutang: '
+      + '<b>Dr hutang (2-1100 / 2-1101)</b> sebesar nilai pelunasan, <b>selisih kurs 5-9100</b> bila kurs beli '
+      + 'berbeda dari kurs buku invoice, dan <b>Cr bank sumber</b>. Jurnal bernomor <b>PUR-</b> '
+      + 'dan sisa hutang invoice langsung berkurang.'
+    : 'Belum ada yang diposting. Bila memakai akun penampung, urutan baris: '
+      + '<b>Dr penampung</b> (tarik dana) &rarr; <b>Cr bank sumber</b> &rarr; '
+      + '<b>Dr tiap rincian</b> &rarr; <b>Cr penampung</b> (distribusi). Periksa baris jurnal di bawah, '
+      + 'lalu klik <b>Posting Sekarang</b> untuk membuat jurnal <b>PRJ-</b>.';
+}
+
+// Pratinjau pembayaran hutang dihitung lokal dari header PR + data invoice
+// (server memakai add_purchase_payment, jadi susunan barisnya identik).
+function showVendorPreview() {
+  const h = state.detail && state.detail.header;
+  const v = state.vendorInfo;
+  if (!h || !v) {
+    toast('Data invoice PR ini belum termuat — buka ulang detail PR.', true);
+    return;
+  }
+  state.preview = { kind: 'vendor', header: h, vendor: v };
+  renderVendorPreview();
+}
+
+function renderVendorPreview() {
+  const pv = state.preview;
+  if (!pv || pv.kind !== 'vendor') return;
+  const h = pv.header;
+  const v = pv.vendor;
+
+  const cur      = String(h.source_currency || 'IDR').trim().toUpperCase() || 'IDR';
+  const isUsd    = cur === 'USD';
+  const amount   = Number(v.invoice_amount || 0);
+  const bookRate = Number(v.invoice_rate_book || 1) || 1;
+  const buyRate  = isUsd ? (Number(v.invoice_rate_buy || 0) || 1) : 1;
+  const idrBook  = Math.round(amount * bookRate * 100) / 100;
+  const idrBuy   = Math.round(amount * buyRate * 100) / 100;
+  const selisih  = Math.round((idrBuy - idrBook) * 100) / 100;
+
+  const acctCode = isUsd ? '2-1101' : '2-1100';
+  const acctName = isUsd ? 'Hutang Dagang USD' : 'Hutang Dagang';
+
+  let dNative = 0, cNative = 0, dBase = 0, cBase = 0;
+  const body = [];
+  const row = (code, name, desc, rate, dn, db, cn, cb, bg) => {
+    dNative += dn; dBase += db; cNative += cn; cBase += cb;
+    body.push(`<tr${bg ? ` style="background:${bg};"` : ''}>
+      <td>${bg ? '<b>' : ''}${esc(code || '')} — ${esc(name || '')}${bg ? '</b>' : ''}</td>
+      <td>${esc(desc || '—')}
+        <div style="font-size:11px;color:#6b7280;">${esc(cur)} @ ${fmt(rate)}</div></td>
+      <td class="num">${dn ? fmt(dn) : '—'}</td>
+      <td class="num">${cn ? fmt(cn) : '—'}</td>
+      <td class="num">${db ? fmt(db) : '—'}</td>
+      <td class="num">${cb ? fmt(cb) : '—'}</td>
+    </tr>`);
+  };
+
+  row(acctCode, acctName, `Pelunasan ${v.invoice_no}`, bookRate, amount, idrBook, 0, 0, '#eff6ff');
+  if (selisih !== 0) {
+    row('5-9100', 'Beban Selisih Kurs',
+      selisih > 0 ? 'Rugi selisih kurs' : 'Laba selisih kurs',
+      buyRate, 0, selisih > 0 ? selisih : 0, 0, selisih < 0 ? -selisih : 0, '#fffbeb');
+  }
+  row(h.source_account_code, h.source_account_name, `Dana keluar — ${h.pr_no}`,
+    buyRate, 0, 0, amount, idrBuy, '#f9fafb');
+
+  const diff = Math.round((dBase - cBase) * 100) / 100;
+  body.push(`<tr style="font-weight:700;background:#eef2ff;">
+      <td colspan="2" style="text-align:right;">TOTAL</td>
+      <td class="num">${fmt(dNative)}</td>
+      <td class="num">${fmt(cNative)}</td>
+      <td class="num">${fmt(dBase)}</td>
+      <td class="num">${fmt(cBase)}</td>
+    </tr>`);
+
+  document.getElementById('tbodyPreview').innerHTML = body.join('');
+  setPreviewIntro(true);
+
+  document.getElementById('previewMeta').innerHTML = `
+    <div style="display:flex;gap:20px;flex-wrap:wrap;">
+      <div>PR: <b>${esc(h.pr_no || '')}</b></div>
+      <div>Tanggal: <b>${fmtDate(h.pr_date)}</b></div>
+      <div>Invoice: <b>${esc(v.invoice_no || '')}</b> (${esc(cur)})</div>
+      <div>Jumlah bayar: <b>${fmt(amount)} ${esc(cur)}</b></div>
+      <div>Rupiah keluar: <b>Rp ${fmt(idrBuy)}</b></div>
+      <div>Selisih debit-kredit: <b style="color:${diff === 0 ? '#065f46' : '#991b1b'};">${fmt(diff)}</b></div>
+    </div>
+    <div style="margin-top:6px;color:#6b7280;font-size:12px;">
+      Kurs buku invoice ${fmt(bookRate)}${isUsd ? ` &middot; kurs beli ${fmt(buyRate)}` : ''} &middot;
+      jurnal dibuat oleh RPC pembayaran hutang (PUR-YYYYMM-NNNN); invoice otomatis
+      menjadi partial/paid.
+    </div>
+    ${h.period_locked ? '<div style="margin-top:8px;padding:8px 10px;background:#fee2e2;border-radius:6px;color:#991b1b;">Periode sudah dikunci — eksekusi akan ditolak server.</div>' : ''}`;
+
+  const card = document.getElementById('previewCard');
+  card.style.display = '';
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.getElementById('btnConfirmExecute').disabled =
+    !!h.period_locked || !(amount > 0) || diff !== 0;
+}
+
 function renderPreview() {
   const pv = state.preview;
   if (!pv) return;
@@ -1253,6 +1808,39 @@ async function onExecuteConfirm() {
     toast('Anda tidak punya izin eksekusi payment request.', true);
     return;
   }
+
+  // SQL-v11.76 — PR pembayaran hutang: eksekusi memakai RPC khusus yang
+  // memanggil add_purchase_payment (jurnal PUR-* + sisa hutang berkurang).
+  if (pv.kind === 'vendor') {
+    const v = pv.vendor;
+    const cur = String(pv.header.source_currency || 'IDR').trim().toUpperCase() || 'IDR';
+    if (!confirm(
+      `Posting pembayaran hutang ${h.pr_no}?\n\n` +
+      `Invoice ${v.invoice_no || ''} — ${cur} ${fmt(v.invoice_amount)}\n` +
+      `= Rp ${fmt(v.invoice_amount_idr)}\n\n` +
+      `Jurnal PUR- dibuat dan sisa hutang invoice langsung berkurang.`
+    )) return;
+
+    const btnV = document.getElementById('btnConfirmExecute');
+    btnV.disabled = true;
+    try {
+      const out = await executeVendorPaymentRequest(id);
+      state.preview = null;
+      document.getElementById('previewCard').style.display = 'none';
+      toast(out.already_executed
+        ? `${out.pr_no} sudah pernah dieksekusi (${out.payment_no || out.journal_no || ''}).`
+        : `Pembayaran ${out.payment_no || ''} dibuat (jurnal ${out.journal_no}, Rp ${fmt(out.total_amount)}).`);
+      state.invoicesLoaded = false;
+      state.vendorMap.clear();
+      await refreshDetail(id);
+    } catch (e) {
+      toast('Eksekusi pembayaran hutang gagal: ' + errMsg(e), true);
+    } finally {
+      btnV.disabled = false;
+    }
+    return;
+  }
+
   if (!confirm(`Posting jurnal PRJ- untuk ${h.pr_no} sebesar Rp ${fmt(pv.total_amount)}?`)) return;
 
   const btn = document.getElementById('btnConfirmExecute');

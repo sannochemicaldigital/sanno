@@ -7,8 +7,9 @@ import {
   listPendingPaymentRequests, getPRDetail,
   approvePaymentRequest, rejectPaymentRequest
 } from './approval.js';
+import { getVendorRequestInfo } from './payment-request.js';
 
-const BUILD = 'v11.75.0';
+const BUILD = 'v11.76.0';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -500,7 +501,13 @@ async function togglePRDetail(prId, btn) {
   panel.innerHTML = '<div style="color:#9ca3af;font-size:12px;padding:6px 0;">Memuat detail...</div>';
 
   try {
-    const res = await getPRDetail(prId);
+    // SQL-v11.76 — sertakan info pembayaran hutang (invoice + kurs) bila ada.
+    const [res, vinfo] = await Promise.all([
+      getPRDetail(prId),
+      getVendorRequestInfo([prId]).catch(() => [])
+    ]);
+    const v = (vinfo || [])[0] || null;
+    res.vendorInfo = v && v.pr_type === 'vendor_payment' ? v : null;
     prCache[prId] = res;
     renderPRDetailPanel(panel, res);
   } catch (err) {
@@ -511,6 +518,19 @@ async function togglePRDetail(prId, btn) {
 function renderPRDetailPanel(panel, res) {
   const h = res?.header || {};
   const lines = res?.lines || [];
+  const v = res?.vendorInfo || null;
+  const vCur = String(h.source_currency || 'IDR').trim().toUpperCase() || 'IDR';
+
+  const vendorBlock = v ? `
+      <div style="margin-top:6px;padding:6px 8px;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;">
+        <div><b>Pembayaran hutang vendor</b> — invoice <b>${esc(v.invoice_no || '—')}</b></div>
+        <div>Jumlah bayar <b>${esc(fmtNum(v.invoice_amount))} ${esc(vCur)}</b>
+          ${Number(v.invoice_rate_buy || 1) > 1 ? `@ kurs beli ${esc(fmtNum(v.invoice_rate_buy))}` : ''}
+          = <b>Rp ${esc(fmtNum(v.invoice_amount_idr))}</b>
+          · kurs buku invoice ${esc(fmtNum(v.invoice_rate_book))}</div>
+        <div style="color:#92400e;">Eksekusi akan membuat pembayaran PAY-YYYYMM-NNNN
+          dan mengurangi sisa hutang invoice ini.</div>
+      </div>` : '';
 
   const meta = `
     <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-bottom:8px;font-size:12px;color:#374151;">
@@ -519,10 +539,12 @@ function renderPRDetailPanel(panel, res) {
       ${h.holding_account_id ? `<div><b>Penampung:</b> ${esc(h.holding_account_code || '—')} — ${esc(h.holding_account_name || '')}
         · tarik Rp ${esc(fmtNum(h.transfer_amount_idr))} · sisa Rp ${esc(fmtNum(h.remaining_idr))}</div>` : ''}
       <div><b>Penerima:</b> ${esc(h.payee || '—')} · <b>Kategori:</b> ${esc(h.category || '—')}</div>
+      ${vendorBlock}
       ${h.notes ? `<div><b>Keterangan:</b> ${esc(h.notes)}</div>` : ''}
       <div><b>Diajukan:</b> ${esc(h.created_by_name || '—')}
         ${h.submitted_at ? ' · ' + esc(fmtDateTime(h.submitted_at)) : ''}</div>
     </div>`;
+
 
   if (!lines.length) {
     panel.innerHTML = meta + '<div style="color:#9ca3af;font-size:12px;">Tidak ada baris rincian.</div>';
