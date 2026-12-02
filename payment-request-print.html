@@ -238,6 +238,13 @@
       const srcRate = Number(h.source_rate || 1);
       const balance = Number(h.source_balance ?? sum.source_balance ?? 0);
 
+      // akun penampung (SQL-v11.74)
+      const hasHold = !!h.holding_account_id;
+      const holdCur = String(h.holding_currency || 'IDR').trim().toUpperCase() || 'IDR';
+      const transfer = Number(h.transfer_amount || 0);
+      const transferIdr = Number(h.transfer_amount_idr || 0);
+      const remaining = Math.round((transferIdr - total) * 100) / 100;
+
       const companyHtml = `
         <div class="company-header">
           <div class="company-left">
@@ -258,6 +265,17 @@
           </div>
         </div>`;
 
+      const holdBlockHtml = hasHold ? `
+          <div class="info-block" style="grid-column:1 / -1;">
+            <div class="info-block-title">Akun Penampung (Transit) &amp; Distribusi</div>
+            <div class="info-block-name">${esc(h.holding_account_code || '—')} — ${esc(h.holding_account_name || '')}</div>
+            <div class="info-block-detail">
+              Mata uang: <b>${esc(holdCur)}</b>${holdCur !== 'IDR' ? ' @ kurs <b>' + fmtNum(Number(h.holding_rate || 1)) + '</b>' : ''}<br>
+              Jumlah tarik dana: <b>${fmtNum(transfer)} ${esc(holdCur)}</b> = <b>${fmtMoney(transferIdr)}</b><br>
+              Total distribusi: <b>${fmtMoney(total)}</b> · sisa di penampung: <b>${fmtMoney(remaining)}</b>
+            </div>
+          </div>` : '';
+
       const infoHtml = `
         <div class="info-grid">
           <div class="info-block">
@@ -275,9 +293,12 @@
             <div class="info-block-detail">
               Mata uang: <b>${esc(srcCur)}</b>${srcCur !== 'IDR' ? ' @ kurs <b>' + fmtNum(srcRate) + '</b>' : ''}<br>
               Saldo buku: <b>${fmtMoney(balance)}</b><br>
-              Total diminta: <b>${fmtMoney(total)}</b>
+              ${hasHold
+                ? 'Dana ditarik ke penampung: <b>' + fmtMoney(transferIdr) + '</b>'
+                : 'Total diminta: <b>' + fmtMoney(total) + '</b>'}
             </div>
           </div>
+          ${holdBlockHtml}
         </div>`;
 
       const rowsHtml = lines.length
@@ -295,6 +316,12 @@
         : `<tr><td colspan="${hasFx ? 8 : 7}" style="text-align:center;color:#6b7280;">Tidak ada rincian.</td></tr>`;
 
       const tableHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;">
+          <div style="font-size:11px;font-weight:700;color:#374151;text-transform:uppercase;letter-spacing:0.5px;">
+            Distribusi Dana${lines.length ? ' (' + fmtNum(lines.length, 0) + ' baris)' : ''}
+          </div>
+          ${hasHold ? `<div style="font-size:11px;color:#6b7280;">Tarik dana ${fmtNum(transfer)} ${esc(holdCur)} = ${fmtMoney(transferIdr)}</div>` : ''}
+        </div>
         <table class="items-table">
           <thead>
             <tr>
