@@ -2,7 +2,7 @@
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { listAccounts, createAccount, updateAccount } from './accounts.js';
-import { listPartners, createPartner, updatePartner } from './partners.js';
+import { listPartners, createPartner, updatePartner } from './partners.js?v=11.77.1';
 import { listItems, createItem, updateItemName } from './items.js';
 import { hasPermission } from './permissions.js';
 

@@ -2,7 +2,7 @@
 import { requireAuth, logout, getCurrentRole, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listPartners } from './partners.js';
+import { listPartners } from './partners.js?v=11.77.1';
 import { listItems } from './items.js';
 import {
   createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem,
@@ -14,7 +14,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.77.0';
+const BUILD = 'v11.77.1';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
