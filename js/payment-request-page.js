@@ -1,7 +1,8 @@
 // js/payment-request-page.js
-// Page logic: Payment Request (SQL-v11.54).
+// Page logic: Payment Request — SQL-v11.54 (alur dasar) + SQL-v11.74 (akun
+// penampung / distribusi 2 tahap: tarik dana -> penampung -> rincian).
 // Setiap kali file ini diubah: naikkan BUILD di bawah + query string
-// di payment-request.html (mis. ?v=11.54.3) supaya browser tidak pakai cache lama.
+// di payment-request.html (mis. ?v=11.75.0) supaya browser tidak pakai cache lama.
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
@@ -19,12 +20,13 @@ import {
   executePaymentRequest,
   unpostPaymentRequest,
   listSourceAccounts,
+  listHoldingAccounts,
   listLineAccounts,
   listCurrencies,
   getExchangeRate
 } from './payment-request.js';
 
-const BUILD = 'v11.54.6';
+const BUILD = 'v11.75.0';
 document.body.dataset.build = BUILD;
 console.log('[payment-request-page] build', BUILD);
 
@@ -35,6 +37,7 @@ const state = {
   userId: null,       // id user login — dipakai aturan maker-checker
   isSuperadmin: false, // superadmin = akses penuh (SQL-v11.54.4)
   sources: [],
+  holdings: [],
   accounts: [],
   currencies: [],
   rows: [],
@@ -185,6 +188,26 @@ function wireEvents() {
     byId('fSourceRate').disabled = idr;
   });
 
+  // ---- akun penampung (SQL-v11.74) ----
+  byId('fHoldingAccount').addEventListener('change', () => {
+    updateHoldingHint();
+    recalcForm();
+  });
+  byId('fHoldingCurrency').addEventListener('change', () => {
+    const idr = byId('fHoldingCurrency').value === 'IDR';
+    const rate = byId('fHoldingRate');
+    if (idr) rate.value = '1';
+    rate.disabled = idr;
+    recalcForm();
+  });
+  byId('fHoldingRate').addEventListener('input', recalcForm);
+  // Jumlah tarik dana: begitu user mengetik, matikan mode "otomatis = total".
+  byId('fTransferAmount').addEventListener('input', () => {
+    const el = byId('fTransferAmount');
+    el.dataset.manual = el.value.trim() ? '1' : '';
+    recalcForm();
+  });
+
   byId('btnCancelPreview').addEventListener('click', () => {
     state.preview = null;
     byId('previewCard').style.display = 'none';
@@ -195,12 +218,14 @@ function wireEvents() {
 // ---------------- master data ----------------
 async function loadMaster() {
   try {
-    const [src, acc, cur] = await Promise.all([
+    const [src, hold, acc, cur] = await Promise.all([
       listSourceAccounts(),
+      listHoldingAccounts(),
       listLineAccounts(),
       listCurrencies()
     ]);
     state.sources = src;
+    state.holdings = hold;
     state.accounts = acc;
     state.currencies = cur;
   } catch (e) {
@@ -217,7 +242,17 @@ async function loadMaster() {
     `<option value="${esc(c.code)}"${c.code === 'IDR' ? ' selected' : ''}>${esc(c.code)}</option>`
   ).join('') || '<option value="IDR" selected>IDR</option>';
 
+  const selHold = document.getElementById('fHoldingAccount');
+  selHold.innerHTML = '<option value="">— tanpa penampung (bayar langsung) —</option>'
+    + state.holdings.map(a => `<option value="${esc(a.code)}">${esc(a.code)} — ${esc(a.name)}</option>`).join('');
+
+  const selHoldCur = document.getElementById('fHoldingCurrency');
+  selHoldCur.innerHTML = state.currencies.map(c =>
+    `<option value="${esc(c.code)}"${c.code === 'IDR' ? ' selected' : ''}>${esc(c.code)}</option>`
+  ).join('') || '<option value="IDR" selected>IDR</option>';
+
   document.getElementById('fSourceRate').disabled = true;
+  document.getElementById('fHoldingRate').disabled = true;
 }
 
 function accountOptions(selected) {
@@ -236,11 +271,38 @@ function currencyOptions(selected) {
 function updateSourceHint() {
   const code = document.getElementById('fSourceAccount').value;
   const box = document.getElementById('fSourceBalance');
-  if (!code) { box.textContent = ''; return; }
+  if (!code) {
+    box.textContent = '';
+    if (document.getElementById('fHoldingAccount')) updateHoldingHint();
+    return;
+  }
   const a = state.sources.find(x => x.code === code);
-  if (!a) { box.textContent = ''; return; }
+  if (!a) {
+    box.textContent = '';
+    if (document.getElementById('fHoldingAccount')) updateHoldingHint();
+    return;
+  }
   box.innerHTML = `Saldo buku: <b>Rp ${esc(fmt(a.balance))}</b>`
     + (a.balance < 0 ? ' <span style="color:#991b1b;">(minus)</span>' : '');
+  updateHoldingHint();   // kotak penampung ikut menampilkan peringatan akun kembar
+}
+
+// Keterangan saldo akun penampung (SQL-v11.74).
+function updateHoldingHint() {
+  const code = document.getElementById('fHoldingAccount').value;
+  const box = document.getElementById('fHoldingBalance');
+  if (!code) {
+    box.innerHTML = 'Opsional. Kosongkan bila dana langsung dibayarkan ke penerima.';
+    return;
+  }
+  const a = state.holdings.find(x => x.code === code);
+  if (!a) { box.textContent = ''; return; }
+  const srcCode = document.getElementById('fSourceAccount').value;
+  box.innerHTML = `Saldo buku: <b>Rp ${esc(fmt(a.balance))}</b>`
+    + (a.balance < 0 ? ' <span style="color:#991b1b;">(minus)</span>' : '')
+    + (srcCode && srcCode === code
+        ? '<br><span style="color:#991b1b;">Akun penampung tidak boleh sama dengan bank sumber dana.</span>'
+        : '');
 }
 
 // ---------------- daftar ----------------
@@ -269,7 +331,7 @@ async function loadList(reset = true) {
       msg += ' — jalankan SQL/SQL-v11.54.1-fix-list-payment-requests.sql di Supabase SQL Editor.';
     }
     document.getElementById('tbodyList').innerHTML =
-      `<tr><td colspan="10" style="text-align:center;color:#dc2626;padding:12px;">${esc(msg)}</td></tr>`;
+      `<tr><td colspan="11" style="text-align:center;color:#dc2626;padding:12px;">${esc(msg)}</td></tr>`;
     document.getElementById('listInfo').textContent = '';
     document.getElementById('btnMore').style.display = 'none';
   } finally {
@@ -280,7 +342,7 @@ async function loadList(reset = true) {
 function renderList() {
   const tb = document.getElementById('tbodyList');
   if (!state.rows.length) {
-    tb.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#6b7280;padding:16px;">Belum ada payment request pada filter ini.</td></tr>';
+    tb.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#6b7280;padding:16px;">Belum ada payment request pada filter ini.</td></tr>';
   } else {
     tb.innerHTML = state.rows.map(r => {
       const active = Number(r.request_id) === Number(state.currentId);
@@ -293,6 +355,12 @@ function renderList() {
         <td data-label="Kategori">${esc(r.category || '—')}</td>
         <td data-label="Sumber Dana">${r.source_account_code
           ? `${esc(r.source_account_code)} ${esc(r.source_account_name || '')}` : '—'}</td>
+        <td data-label="Penampung">${r.holding_account_code
+          ? `${esc(r.holding_account_code)} ${esc(r.holding_account_name || '')}`
+            + (Number(r.transfer_amount_idr || 0) > 0
+                ? `<div style="font-size:11px;color:#6b7280;">tarik Rp ${fmt(r.transfer_amount_idr)}</div>`
+                : '')
+          : '—'}</td>
         <td class="num" data-label="Total (Rp)" style="font-weight:600;">${fmt(r.total_amount)}</td>
         <td data-label="Jurnal">${r.journal_no ? esc(r.journal_no) : '—'}
           ${r.reversal_journal_id ? '<br><span style="font-size:11px;color:#991b1b;">reversal</span>' : ''}</td>
@@ -398,6 +466,26 @@ function renumberFormLines() {
   });
 }
 
+// Data akun penampung dari form (null bila tidak dipakai).
+function formHolding() {
+  const code = document.getElementById('fHoldingAccount').value;
+  if (!code) return null;
+  const cur = document.getElementById('fHoldingCurrency').value || 'IDR';
+  const rate = cur === 'IDR' ? 1 : Number(document.getElementById('fHoldingRate').value || 0);
+  return { code, cur, rate };
+}
+
+// Total distribusi (RUPIAH) dari baris rincian di form.
+function linesTotalIdr() {
+  let total = 0;
+  document.querySelectorAll('#tbodyFormLines tr').forEach(tr => {
+    const amt  = Number(tr.querySelector('.line-amount').value || 0);
+    const rate = Number(tr.querySelector('.line-rate').value || 0);
+    if (amt > 0 && rate > 0) total += amt * rate;
+  });
+  return Math.round(total * 100) / 100;
+}
+
 function recalcForm() {
   let total = 0;
   let count = 0;
@@ -409,6 +497,8 @@ function recalcForm() {
     total += idr;
     if (amt > 0) count += 1;
   });
+  total = Math.round(total * 100) / 100;
+
   const tf = document.getElementById('tfootFormLines');
   tf.innerHTML = `<tr>
       <td colspan="6" style="text-align:right;font-weight:600;">Total (Rp)</td>
@@ -418,6 +508,41 @@ function recalcForm() {
     <tr>
       <td colspan="8" style="font-size:12px;color:#6b7280;">${count} baris bernilai</td>
     </tr>`;
+
+  // ---- ringkasan tarik dana / akun penampung (SQL-v11.74) ----
+  const box = document.getElementById('holdSummary');
+  if (!box) return;
+  const h = formHolding();
+  if (!h) {
+    box.style.display = 'none';
+    box.innerHTML = '';
+    document.getElementById('fTransferAmount').disabled = true;
+    return;
+  }
+  document.getElementById('fTransferAmount').disabled = false;
+
+  const rate = h.rate > 0 ? h.rate : 0;
+  const input = document.getElementById('fTransferAmount');
+  const manual = input.dataset.manual === '1' && input.value.trim() !== '';
+  const transferNative = manual
+    ? Number(input.value || 0)
+    : (rate > 0 ? Math.round((total / rate) * 100) / 100 : 0);
+  if (!manual && rate > 0) input.value = numInput(transferNative);
+
+  const transferIdr = Math.round(transferNative * rate * 100) / 100;
+  const remaining = Math.round((transferIdr - total) * 100) / 100;
+  const warn = remaining < -0.004;
+
+  box.style.display = '';
+  box.innerHTML = `
+    <div style="font-weight:600;margin-bottom:2px;">Alur dana (2 tahap)</div>
+    <div>1. Tarik dari <b>${esc(document.getElementById('fSourceAccount').value || '—')}</b>
+      ke penampung <b>${esc(h.code)}</b>:
+      <b>${fmt(transferNative)} ${esc(h.cur)}</b> = <b>Rp ${fmt(transferIdr)}</b></div>
+    <div>2. Distribusi ke ${count} akun rincian: <b>Rp ${fmt(total)}</b></div>
+    <div style="margin-top:2px;">Sisa dana di penampung:
+      <b style="color:${warn ? '#991b1b' : '#065f46'};">Rp ${fmt(remaining)}</b>
+      ${warn ? '<span style="color:#991b1b;"> — distribusi melebihi dana yang ditarik</span>' : ''}</div>`;
 }
 
 function collectLines() {
@@ -458,6 +583,20 @@ function resetFormHeader() {
   document.getElementById('fCategory').value = '';
   document.getElementById('fNotes').value = '';
   document.getElementById('fSourceBalance').textContent = '';
+  // akun penampung (SQL-v11.74)
+  document.getElementById('fHoldingAccount').value = '';
+  document.getElementById('fHoldingCurrency').value = 'IDR';
+  const hrate = document.getElementById('fHoldingRate');
+  hrate.value = '1';
+  hrate.disabled = true;
+  const trIn = document.getElementById('fTransferAmount');
+  trIn.value = '';
+  trIn.dataset.manual = '';
+  trIn.disabled = true;
+  document.getElementById('fHoldingBalance').innerHTML =
+    'Opsional. Kosongkan bila dana langsung dibayarkan ke penerima.';
+  document.getElementById('holdSummary').style.display = 'none';
+  document.getElementById('holdSummary').innerHTML = '';
   document.getElementById('tbodyFormLines').innerHTML = '';
   document.getElementById('tfootFormLines').innerHTML = '';
 }
@@ -507,6 +646,19 @@ async function openForm(id = null) {
       document.getElementById('fCategory').value = h.category || '';
       document.getElementById('fNotes').value = h.notes || '';
       updateSourceHint();
+      // akun penampung (SQL-v11.74) — diisi bila PR memang memakai penampung
+      const holdCode = String(h.holding_account_code || '').trim();
+      document.getElementById('fHoldingAccount').value = holdCode;
+      const holdCur = String(h.holding_currency || 'IDR').trim().toUpperCase() || 'IDR';
+      document.getElementById('fHoldingCurrency').value = holdCur;
+      const hrate = document.getElementById('fHoldingRate');
+      hrate.value = numInput(h.holding_rate ?? 1);
+      hrate.disabled = holdCur === 'IDR' || !holdCode;
+      const trIn = document.getElementById('fTransferAmount');
+      trIn.value = Number(h.transfer_amount || 0) > 0 ? numInput(h.transfer_amount) : '';
+      trIn.dataset.manual = trIn.value ? '1' : '';
+      trIn.disabled = !holdCode;
+      updateHoldingHint();
       (res.lines || []).forEach(l => addLineRow(l));
     } catch (e) {
       toast(errMsg(e), true);
@@ -551,12 +703,56 @@ async function onSave(ev) {
     : Number(document.getElementById('fSourceRate').value || 0);
   if (!(srcRate > 0)) { toast('Kurs sumber dana harus lebih besar dari 0.', true); return; }
 
+  // ---- akun penampung (SQL-v11.74) ----
+  const hold = formHolding();
+  let transferNative = null;
+  if (hold) {
+    const trRaw = document.getElementById('fTransferAmount').value.trim();
+    transferNative = trRaw === '' ? null : Number(trRaw);
+
+    if (hold.code === sourceCode) {
+      toast('Akun penampung tidak boleh sama dengan bank sumber dana.', true);
+      return;
+    }
+    if (!(hold.rate > 0)) {
+      toast('Kurs penampung harus lebih besar dari 0.', true);
+      return;
+    }
+    if (hold.cur !== 'IDR' && !(hold.rate > 1)) {
+      toast(`Kurs penampung ${hold.cur} wajib diisi (lebih dari 1).`, true);
+      return;
+    }
+    if (transferNative !== null && !(transferNative > 0)) {
+      toast('Jumlah tarik dana harus lebih besar dari 0, atau kosongkan agar otomatis.', true);
+      return;
+    }
+    if (lines.some(l => l.account_code === hold.code)) {
+      toast('Akun penampung tidak boleh dipakai sebagai akun distribusi.', true);
+      return;
+    }
+    if (transferNative !== null) {
+      const totalDist = linesTotalIdr();
+      const transferIdr = Math.round(transferNative * hold.rate * 100) / 100;
+      if (transferIdr + 0.004 < totalDist) {
+        const lanjut = confirm(
+          `Distribusi Rp ${fmt(totalDist)} melebihi dana yang ditarik (Rp ${fmt(transferIdr)}).\n` +
+          `Sisa penampung menjadi minus Rp ${fmt(totalDist - transferIdr)}.\n\n` +
+          `Lanjutkan? (hanya bila saldo penampung masih mencukupi)`);
+        if (!lanjut) return;
+      }
+    }
+  }
+
   const payload = {
     pr_date: prDate,
     needed_date: document.getElementById('fNeededDate').value || null,
     source_account_code: sourceCode,
     source_currency: srcCur,
     source_rate: srcRate,
+    holding_account_code: hold ? hold.code : null,
+    holding_currency: hold ? hold.cur : 'IDR',
+    holding_rate: hold ? hold.rate : 1,
+    transfer_amount: hold ? transferNative : null,
     payee: document.getElementById('fPayee').value.trim() || null,
     category: document.getElementById('fCategory').value.trim() || null,
     notes: document.getElementById('fNotes').value.trim() || null,
@@ -613,6 +809,20 @@ function renderDetail() {
     ? `<div style="font-size:12px;color:#6b7280;">Valas ${esc(String(h.source_currency || '').trim())} @ ${fmt(h.source_rate)}</div>`
     : '';
 
+  // ---- akun penampung (SQL-v11.74) ----
+  const holdCur = String(h.holding_currency || 'IDR').trim().toUpperCase() || 'IDR';
+  const holdHtml = h.holding_account_id
+    ? `<div style="font-size:13px;margin-top:2px;">Penampung: <b>${esc(h.holding_account_code || '')} — ${esc(h.holding_account_name || '')}</b></div>
+        <div style="font-size:12px;color:#6b7280;">
+          Saldo buku penampung: Rp ${fmt(h.holding_balance)}${holdCur !== 'IDR' ? ` &middot; valas ${esc(holdCur)} @ ${fmt(h.holding_rate)}` : ''}
+        </div>
+        <div style="font-size:12px;color:#6b7280;">
+          Tarik dana <b>${fmt(h.transfer_amount)} ${esc(holdCur)}</b> = Rp ${fmt(h.transfer_amount_idr)}
+          &middot; distribusi Rp ${fmt(sum.total_amount ?? h.total_amount)}
+          &middot; sisa di penampung <b>Rp ${fmt(h.remaining_idr)}</b>
+        </div>`
+    : '';
+
   document.getElementById('detailHeader').innerHTML = `
     <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;">
       <div style="min-width:260px;">
@@ -630,6 +840,7 @@ function renderDetail() {
           Saldo buku akun sumber: Rp ${fmt(h.source_balance)}
         </div>
         ${srcNative}
+        ${holdHtml}
         <div style="font-size:12px;color:#6b7280;margin-top:6px;">
           Dibuat ${esc(h.created_by_name || '—')} &middot; ${fmtDateTime(h.created_at)}<br>
           Submit ${esc(h.submitted_by_name || '—')} &middot; ${fmtDateTime(h.submitted_at)}<br>
@@ -719,7 +930,18 @@ function exportDetailCSV() {
   rows.push(['Mata uang sumber', srcCur]);
   if (srcCur !== 'IDR') rows.push(['Kurs sumber', Number(h.source_rate || 1)]);
   rows.push(['Saldo buku sumber', Number(h.source_balance ?? sum.source_balance ?? 0)]);
+  // akun penampung (SQL-v11.74)
+  const holdCurCsv = String(h.holding_currency || 'IDR').trim().toUpperCase() || 'IDR';
+  if (h.holding_account_id) {
+    rows.push(['Akun penampung', `${h.holding_account_code || ''} ${h.holding_account_name || ''}`.trim()]);
+    rows.push(['Mata uang penampung', holdCurCsv]);
+    if (holdCurCsv !== 'IDR') rows.push(['Kurs penampung', Number(h.holding_rate || 1)]);
+    rows.push(['Saldo buku penampung', Number(h.holding_balance ?? 0)]);
+    rows.push(['Jumlah tarik dana', Number(h.transfer_amount ?? 0)]);
+    rows.push(['Jumlah tarik dana (Rp)', Number(h.transfer_amount_idr ?? 0)]);
+  }
   rows.push(['Total (Rp)', total]);
+  if (h.holding_account_id) rows.push(['Sisa dana di penampung (Rp)', Number(h.remaining_idr ?? 0)]);
   rows.push(['Jumlah baris', Number(sum.line_count ?? h.line_count ?? lines.length)]);
   if (h.journal_no) rows.push(['Jurnal', h.journal_no]);
   if (h.reversal_journal_id) rows.push(['Jurnal reversal (id)', h.reversal_journal_id]);
@@ -939,37 +1161,52 @@ function renderPreview() {
   if (!pv) return;
   const lines = pv.lines || [];
   const src = pv.source || {};
+  const hold = pv.holding || null;
 
   let dNative = 0, cNative = 0, dBase = 0, cBase = 0;
   const body = [];
 
-  lines.forEach(l => {
-    const dd = Number(l.debit || 0);
-    const db = Number(l.debit_base || 0);
-    dNative += dd; dBase += db;
-    body.push(`<tr>
-      <td>${esc(l.account_code)} — ${esc(l.account_name)}</td>
-      <td>${esc(l.description || '—')}
-        <div style="font-size:11px;color:#6b7280;">${esc(l.currency_code || 'IDR')} @ ${fmt(l.exchange_rate)}</div></td>
-      <td class="num">${fmt(dd)}</td>
-      <td class="num">—</td>
-      <td class="num">${fmt(db)}</td>
-      <td class="num">—</td>
+  // Satu baris jurnal. bg diisi untuk baris akun penampung (disorot).
+  const pushRow = (code, name, desc, cur, rate, dn, db, cn, cb, bg) => {
+    dNative += dn; dBase += db; cNative += cn; cBase += cb;
+    body.push(`<tr${bg ? ` style="background:${bg};"` : ''}>
+      <td>${bg ? '<b>' : ''}${esc(code || '')} — ${esc(name || '')}${bg ? '</b>' : ''}</td>
+      <td>${esc(desc || '—')}
+        <div style="font-size:11px;color:#6b7280;">${esc(cur || 'IDR')} @ ${fmt(rate)}</div></td>
+      <td class="num">${dn ? fmt(dn) : '—'}</td>
+      <td class="num">${cn ? fmt(cn) : '—'}</td>
+      <td class="num">${db ? fmt(db) : '—'}</td>
+      <td class="num">${cb ? fmt(cb) : '—'}</td>
     </tr>`);
-  });
+  };
 
-  const cn = Number(src.credit || 0);
-  const cb = Number(src.credit_base || 0);
-  cNative += cn; cBase += cb;
-  body.push(`<tr style="background:#f9fafb;">
-      <td><b>${esc(src.account_code || '')} — ${esc(src.account_name || '')}</b></td>
-      <td>Dana keluar — ${esc(pv.pr_no || '')}
-        <div style="font-size:11px;color:#6b7280;">${esc(src.currency_code || 'IDR')} @ ${fmt(src.exchange_rate)}</div></td>
-      <td class="num">—</td>
-      <td class="num">${fmt(cn)}</td>
-      <td class="num">—</td>
-      <td class="num">${fmt(cb)}</td>
-    </tr>`);
+  // 1) Dr akun penampung — dana masuk hasil tarik dari bank sumber
+  if (hold) {
+    pushRow(hold.account_code, hold.account_name,
+      `Dana masuk dari ${src.account_code || ''} — ${pv.pr_no || ''}`,
+      hold.currency_code, hold.exchange_rate,
+      Number(hold.debit || 0), Number(hold.debit_base || 0), 0, 0, '#f0fdf4');
+  }
+
+  // 2) Cr bank sumber (hanya sebesar jumlah tarik bila ada penampung)
+  pushRow(src.account_code, src.account_name,
+    hold ? `Dana keluar ke ${hold.account_code || ''} — ${pv.pr_no || ''}`
+         : `Dana keluar — ${pv.pr_no || ''}`,
+    src.currency_code, src.exchange_rate,
+    0, 0, Number(src.credit || 0), Number(src.credit_base || 0), '#f9fafb');
+
+  // 3) Dr tiap baris distribusi
+  lines.forEach(l => pushRow(l.account_code, l.account_name, l.description,
+    l.currency_code, l.exchange_rate,
+    Number(l.debit || 0), Number(l.debit_base || 0), 0, 0, null));
+
+  // 4) Cr akun penampung — distribusi ke akun rincian
+  if (hold) {
+    pushRow(hold.account_code, hold.account_name,
+      `Distribusi dana — ${pv.pr_no || ''}`,
+      hold.currency_code, hold.exchange_rate,
+      0, 0, Number(hold.credit || 0), Number(hold.credit_base || 0), '#f0fdf4');
+  }
 
   const diff = Math.round((dBase - cBase) * 100) / 100;
   body.push(`<tr style="font-weight:700;background:#eef2ff;">
@@ -982,12 +1219,19 @@ function renderPreview() {
 
   document.getElementById('tbodyPreview').innerHTML = body.join('');
 
+  const holdMeta = hold
+    ? `<div>Penampung: <b>${esc(hold.account_code || '')} ${esc(hold.account_name || '')}</b></div>
+      <div>Tarik dana: <b>${fmt(pv.transfer_amount)} ${esc(String(hold.currency_code || 'IDR').trim())}</b> = Rp ${fmt(pv.transfer_amount_idr)}</div>
+      <div>Sisa di penampung: <b>Rp ${fmt(pv.remaining_idr)}</b></div>`
+    : '';
+
   document.getElementById('previewMeta').innerHTML = `
     <div style="display:flex;gap:20px;flex-wrap:wrap;">
       <div>PR: <b>${esc(pv.pr_no || '')}</b></div>
       <div>Tanggal: <b>${fmtDate(pv.pr_date)}</b></div>
-      <div>Total: <b>Rp ${fmt(pv.total_amount)}</b></div>
+      <div>Total distribusi: <b>Rp ${fmt(pv.total_amount)}</b></div>
       <div>Sumber: <b>${esc(src.account_code || '')} ${esc(src.account_name || '')}</b></div>
+      ${holdMeta}
       <div>Selisih debit-kredit: <b style="color:${diff === 0 ? '#065f46' : '#991b1b'};">${fmt(diff)}</b></div>
     </div>
     ${pv.period_locked ? '<div style="margin-top:8px;padding:8px 10px;background:#fee2e2;border-radius:6px;color:#991b1b;">Periode sudah dikunci — eksekusi akan ditolak server.</div>' : ''}
@@ -996,7 +1240,8 @@ function renderPreview() {
   const card = document.getElementById('previewCard');
   card.style.display = '';
   card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  document.getElementById('btnConfirmExecute').disabled = !!pv.period_locked || !lines.length;
+  document.getElementById('btnConfirmExecute').disabled =
+    !!pv.period_locked || !lines.length || diff !== 0;
 }
 
 async function onExecuteConfirm() {

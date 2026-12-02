@@ -46,15 +46,25 @@ export async function getPaymentRequest(id) {
 }
 
 // ============================================================
-// BUAT / SIMPAN DRAFT
+// BUAT / SIMPAN DRAFT  (SQL-v11.74: akun penampung / transit)
 // ------------------------------------------------------------
 // payload = {
-//   pr_date, needed_date, source_account_code, source_currency, source_rate,
+//   pr_date, needed_date,
+//   source_account_code, source_currency, source_rate,
+//   holding_account_code, holding_currency, holding_rate, transfer_amount,
 //   payee, category, notes,
 //   lines: [{ account_code, partner_id, description,
 //             currency_code, exchange_rate, amount }]
 // }
-// amount dalam mata uang baris; amount_idr dihitung server.
+// * amount dalam mata uang baris; amount_idr dihitung server.
+// * holding_account_code kosong/null = alur lama (tanpa penampung):
+//   jurnal hanya Dr rincian + Cr bank sumber.
+// * holding_currency default 'IDR'; holding_rate wajib > 0 (IDR dipaksa 1).
+// * transfer_amount dalam MATA UANG PENAMPUNG; transfer_amount_idr =
+//   round(transfer_amount x holding_rate, 2) dihitung server. Bila tidak
+//   dikirim / kosong, server memakai total distribusi (sisa penampung = 0).
+// * Akun penampung tidak boleh sama dengan akun sumber dana dan tidak boleh
+//   dipakai sebagai akun pada baris rincian (ditolak RPC _pr_write).
 // ============================================================
 export async function createPaymentRequest(payload) {
   const { data, error } = await supabase.rpc('create_payment_request', {
@@ -228,4 +238,16 @@ export async function getExchangeRate(currency = 'USD', date = null) {
   if (error) throw error;
   if (!data || !data.length) return null;
   return Number(data[0].rate_to_base);
+}
+
+// ============================================================
+// AKUN PENAMPUNG / TRANSIT (SQL-v11.74)
+// ------------------------------------------------------------
+// Dana hanya boleh ditampung di kas/bank, jadi himpunan akunnya SAMA dengan
+// akun sumber dana: aset aktif 1-10xx / 1-11xx + EXTRA_BANK_COA_CODES.
+// Saldo buku (RUPIAH) ikut dikirim agar UI bisa menampilkan konteks saldo
+// penampung saat memilih akun.
+// ============================================================
+export async function listHoldingAccounts() {
+  return listSourceAccounts();
 }

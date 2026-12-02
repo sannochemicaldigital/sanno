@@ -8,7 +8,7 @@ import {
   approvePaymentRequest, rejectPaymentRequest
 } from './approval.js';
 
-const BUILD = 'v11.54.3';
+const BUILD = 'v11.75.0';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -516,6 +516,8 @@ function renderPRDetailPanel(panel, res) {
     <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-bottom:8px;font-size:12px;color:#374151;">
       <div><b>Sumber dana:</b> ${esc(h.source_account_code || '—')} — ${esc(h.source_account_name || '')}
         · saldo buku Rp ${esc(fmtNum(h.source_balance))}</div>
+      ${h.holding_account_id ? `<div><b>Penampung:</b> ${esc(h.holding_account_code || '—')} — ${esc(h.holding_account_name || '')}
+        · tarik Rp ${esc(fmtNum(h.transfer_amount_idr))} · sisa Rp ${esc(fmtNum(h.remaining_idr))}</div>` : ''}
       <div><b>Penerima:</b> ${esc(h.payee || '—')} · <b>Kategori:</b> ${esc(h.category || '—')}</div>
       ${h.notes ? `<div><b>Keterangan:</b> ${esc(h.notes)}</div>` : ''}
       <div><b>Diajukan:</b> ${esc(h.created_by_name || '—')}
