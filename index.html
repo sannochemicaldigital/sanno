@@ -58,13 +58,14 @@
       <label for="password">Password</label>
       <input type="password" id="password" autocomplete="current-password" required
              placeholder="••••••••">
+      <div class="hint">Lupa password? Hubungi admin — admin akan memberi password sementara.</div>
 
       <button type="submit" id="loginBtn">Masuk</button>
     </form>
   </div>
 
   <script type="module">
-    import { login } from './js/auth.js';
+    import { login, getAccount } from './js/auth.js?v=11.81.0';
 
     const form    = document.getElementById('loginForm');
     const emailEl = document.getElementById('email');
@@ -77,6 +78,19 @@
       errBox.classList.add('show');
     }
 
+    function resetBtn() {
+      btn.disabled = false;
+      btn.textContent = 'Masuk';
+    }
+
+    // Pesan yang dibawa dari halaman lain (mis. sesi dihentikan admin)
+    const urlMsg = new URLSearchParams(location.search).get('msg');
+    if (urlMsg === 'nonaktif') {
+      showError('Akun Anda dinonaktifkan admin. Hubungi admin untuk diaktifkan kembali.');
+    } else if (urlMsg === 'logout') {
+      showError('Anda sudah keluar. Silakan masuk lagi.');
+    }
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errBox.classList.remove('show');
@@ -84,17 +98,24 @@
       btn.textContent = 'Memuat...';
 
       try {
-        let email = emailEl.value.trim();
-        if (email && !email.includes('@')) email = email + '@sanno.local';
-        await login(email, passEl.value);
-        window.location.href = './dashboard.html';
+        // login() menambahkan domain @sanno.local otomatis
+        await login(emailEl.value, passEl.value);
+
+        const acc = await getAccount();
+        if (acc?.is_active === false) {
+          showError('Akun Anda dinonaktifkan admin.');
+          resetBtn();
+          return;
+        }
+        if (acc?.must_change_password) {
+          // Password sementara -> wajib diganti dulu
+          window.location.replace('./ubah-password.html?wajib=1');
+          return;
+        }
+        window.location.replace('./dashboard.html');
       } catch (err) {
-        const msg = (err.message || '').toLowerCase().includes('invalid')
-          ? 'Username atau password salah.'
-          : (err.message || 'Gagal login. Coba lagi.');
-        showError(msg);
-        btn.disabled = false;
-        btn.textContent = 'Masuk';
+        showError(err?.message || 'Gagal login. Coba lagi.');
+        resetBtn();
       }
     });
   </script>

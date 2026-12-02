@@ -52,17 +52,17 @@
             <div class="form-row">
               <label>Username</label>
               <input name="username" placeholder="mis. sales1" required
-                     pattern="[a-zA-Z0-9._-]+"
-                     title="Huruf, angka, titik, underscore, strip">
+                     pattern="[a-z0-9._-]{1,50}" maxlength="50"
+                     title="Huruf kecil, angka, titik, underscore, strip (maks 50)">
             </div>
             <div class="form-row">
               <label>Nama Lengkap</label>
               <input name="full_name" placeholder="Nama user" required>
             </div>
             <div class="form-row">
-              <label>Password</label>
-              <input name="password" type="password" minlength="6" required
-                     placeholder="minimal 6 karakter">
+              <label>Password Awal <span style="color:#9ca3af;font-weight:400;">(opsional)</span></label>
+              <input name="password" type="password" minlength="10" autocomplete="new-password"
+                     placeholder="kosongkan = password sementara otomatis">
             </div>
             <div class="form-row">
               <label>Role</label>
@@ -70,12 +70,36 @@
             </div>
           </div>
           <div style="font-size:12px;color:#6b7280;margin-bottom:8px;">
-            Email login otomatis: <code id="emailPreview">username@sanno.local</code>
+            Email login otomatis: <code id="emailPreview">username@sanno.local</code><br>
+            User <b>wajib mengganti password</b> saat login pertama (best practice).
+            Bila Password Awal dikosongkan, sistem membuat password sementara acak
+            yang ditampilkan sekali di sini.
           </div>
           <div class="form-actions">
             <button type="submit" class="btn btn-primary" id="createUserBtn">Buat User</button>
           </div>
         </form>
+
+        <!-- v11.81 — password sementara / hasil reset (tampil SEKALI) -->
+        <div id="tempPassBox" style="display:none;margin-top:14px;padding:14px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px;">
+          <div style="font-weight:600;color:#92400e;margin-bottom:8px;">
+            Password sementara — catat dan sampaikan ke user sekarang
+          </div>
+          <div style="font-size:13px;color:#4b5563;margin-bottom:6px;">
+            User: <b id="tpUser">—</b> &nbsp;|&nbsp; Login: <b id="tpEmail">—</b>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+            <code id="tpValue" style="font-size:16px;background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:8px 12px;letter-spacing:1px;">—</code>
+            <button type="button" class="btn btn-secondary" id="tpCopyBtn" style="padding:6px 10px;font-size:12px;">Salin</button>
+          </div>
+          <div style="font-size:12px;color:#92400e;">
+            Password ini <b>tidak bisa dilihat lagi</b> setelah kotak ini ditutup.
+            User wajib menggantinya saat login pertama.
+          </div>
+          <div class="form-actions" style="margin-top:10px;">
+            <button type="button" class="btn btn-secondary" id="tpCloseBtn">Sudah Dicatat</button>
+          </div>
+        </div>
       </div>
       <div class="card" id="card-edit-user" style="display:none;">
         <h3 style="margin-top:0;font-size:16px;">Edit User</h3>
@@ -114,10 +138,12 @@
           <table>
             <thead>
               <tr>
-                <th>Email</th>
+                <th>Username</th>
                 <th>Nama</th>
                 <th>Role</th>
                 <th>Status</th>
+                <th>Password</th>
+                <th>Login Terakhir</th>
                 <th>Aksi</th>
               </tr>
             </thead>
@@ -405,6 +431,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/settings-page.js?v=11.78.0"></script>
+  <script type="module" src="./js/settings-page.js?v=11.81.0"></script>
 </body>
 </html>
