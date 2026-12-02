@@ -69,7 +69,7 @@
         <h3 style="margin-top:0;font-size:16px;">Tambah Partner</h3>
         <form id="form-partner">
           <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
-            <div class="form-row"><label>Kode</label><input name="code" placeholder="C001"></div>
+            <div class="form-row"><label>Kode <span style="font-weight:400;color:#6b7280;">(otomatis)</span></label><input name="code" placeholder="otomatis: C / V / T" title="Terisi otomatis mengikuti Tipe: Customer = C, Vendor/Both = V, Pihak Ketiga = T. Boleh diubah manual."></div>
             <div class="form-row"><label>Nama</label><input name="name" placeholder="Nama partner" required></div>
             <div class="form-row">
               <label>Tipe</label>
@@ -111,7 +111,7 @@
         <div id="itemEditInfo" style="display:none;background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe;border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:10px;"></div>
         <form id="form-item">
           <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
-            <div class="form-row"><label>SKU</label><input name="sku" placeholder="SKU-001" required></div>
+            <div class="form-row"><label>SKU <span style="font-weight:400;color:#6b7280;">(otomatis)</span></label><input name="sku" placeholder="otomatis, mis. SKU-001" required title="Terisi otomatis dengan nomor berurut yang belum dipakai. Boleh diubah manual."></div>
             <div class="form-row"><label>Nama</label><input name="name" placeholder="Nama barang" required maxlength="150"></div>
             <div class="form-row"><label>Satuan</label><input name="unit" placeholder="pcs" value="pcs"></div>
             <div class="form-row"><label>Min Stok</label><input name="min_stock" type="number" step="0.0001" value="0"></div>
@@ -137,6 +137,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.77.1"></script>
+  <script type="module" src="./js/master.js?v=11.80.1"></script>
 </body>
 </html>
