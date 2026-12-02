@@ -31,6 +31,9 @@
           <button type="button" class="btn btn-primary" id="btnNew" style="display:none;">
             + Payment Request Baru
           </button>
+          <button type="button" class="btn btn-secondary" id="btnNewVendor" style="display:none;">
+            + Ajukan Pembayaran Hutang
+          </button>
           <button type="button" class="btn btn-secondary" id="btnReloadTop"
                   style="padding:8px 14px;font-size:13px;">Muat ulang</button>
         </div>
@@ -203,6 +206,74 @@
       </form>
     </div>
 
+    <!-- ============ FORM PEMBAYARAN HUTANG VENDOR (SQL-v11.76) ============ -->
+    <div class="card" id="vendorCard" style="display:none;border-left:4px solid #f59e0b;">
+      <h3 id="vFormTitle" style="margin:0 0 4px;font-size:16px;">Ajukan Pembayaran Hutang Vendor</h3>
+      <p style="font-size:13px;color:#6b7280;margin:0 0 12px;">
+        Satu pengajuan = <b>satu invoice hutang</b>. Rincian debit (2-1100 untuk IDR /
+        2-1101 untuk USD) dibentuk otomatis oleh sistem. Setelah disetujui dan
+        dieksekusi, sistem membuat pembayaran <b>PAY-YYYYMM-NNNN</b> + jurnal dan
+        <b>sisa hutang invoice langsung berkurang</b>.
+      </p>
+
+      <form id="vendorForm">
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));">
+          <div class="form-row">
+            <label>Tanggal PR <span style="color:#dc2626;">*</span></label>
+            <input type="date" id="vPrDate" required>
+          </div>
+          <div class="form-row">
+            <label>Tanggal Dibutuhkan</label>
+            <input type="date" id="vNeededDate">
+          </div>
+          <div class="form-row">
+            <label>Bank Sumber Dana <span style="color:#dc2626;">*</span></label>
+            <select id="vSourceAccount"></select>
+            <div id="vSourceBalance" style="font-size:12px;color:#6b7280;margin-top:4px;"></div>
+          </div>
+          <div class="form-row">
+            <label>Cari Invoice Hutang</label>
+            <input type="text" id="vInvoiceSearch" placeholder="no. invoice / nama vendor…"
+                   autocomplete="off">
+          </div>
+          <div class="form-row" style="grid-column: span 2;">
+            <label>Invoice yang Dibayar <span style="color:#dc2626;">*</span></label>
+            <select id="vInvoice"></select>
+            <div id="vInvoiceHint" style="font-size:12px;color:#6b7280;margin-top:4px;"></div>
+          </div>
+          <div class="form-row">
+            <label>Jumlah Bayar (<span id="vAmountCur">—</span>) <span style="color:#dc2626;">*</span></label>
+            <input type="number" id="vAmount" step="0.01" min="0" placeholder="otomatis = sisa hutang">
+            <div style="font-size:12px;color:#6b7280;margin-top:4px;">
+              Boleh sebagian. Tidak boleh melebihi sisa hutang invoice.
+            </div>
+          </div>
+          <div class="form-row" id="vRateWrap" style="display:none;">
+            <label>Kurs Beli (Rp per USD) <span style="color:#dc2626;">*</span></label>
+            <input type="number" id="vRateBuy" step="0.000001" min="0.000001">
+            <div style="font-size:12px;color:#6b7280;margin-top:4px;">
+              Kurs bank saat uang keluar. Selisih dengan kurs buku invoice
+              dicatat otomatis ke 5-9100 Beban Selisih Kurs.
+            </div>
+          </div>
+          <div class="form-row" style="grid-column: 1 / -1;">
+            <label>Keterangan</label>
+            <textarea id="vNotes" rows="2" maxlength="1000"
+                      placeholder="Keterangan tambahan (opsional)"></textarea>
+          </div>
+        </div>
+
+        <div id="vInvoiceInfo" style="display:none;margin:12px 0 0;padding:10px 12px;border:1px solid #e5e7eb;background:#f9fafb;border-radius:8px;font-size:13px;line-height:1.7;"></div>
+        <div id="vSummary" style="display:none;margin:10px 0 0;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;font-size:13px;line-height:1.75;"></div>
+
+        <div class="form-actions" style="margin-top:12px;">
+          <button type="submit" class="btn btn-primary" id="vSaveBtn">Simpan Draft</button>
+          <button type="button" class="btn btn-primary" id="vSaveSubmitBtn">Simpan &amp; Submit</button>
+          <button type="button" class="btn btn-secondary" id="vCancelBtn">Batal</button>
+        </div>
+      </form>
+    </div>
+
     <!-- ==================== DETAIL ==================== -->
     <div class="card" id="detailCard" style="display:none;">
       <div id="detailHeader" style="margin-bottom:12px;"></div>
@@ -231,7 +302,7 @@
     <!-- ==================== PREVIEW EKSEKUSI (DRY RUN) ==================== -->
     <div class="card" id="previewCard" style="display:none;border-left:4px solid #f59e0b;">
       <h3 style="margin:0;font-size:16px;">Pratinjau Jurnal (Dry Run)</h3>
-      <p style="font-size:13px;color:#6b7280;margin:4px 0 12px;">
+      <p id="previewIntro" style="font-size:13px;color:#6b7280;margin:4px 0 12px;">
         Belum ada yang diposting. Bila memakai akun penampung, urutan baris:
         <b>Dr penampung</b> (tarik dana) &rarr; <b>Cr bank sumber</b> &rarr;
         <b>Dr tiap rincian</b> &rarr; <b>Cr penampung</b> (distribusi). Periksa
@@ -263,6 +334,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/payment-request-page.js?v=11.75.0"></script>
+  <script type="module" src="./js/payment-request-page.js?v=11.76.0"></script>
 </body>
 </html>

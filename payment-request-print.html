@@ -175,7 +175,7 @@
     // Data diambil lewat RPC get_payment_request (data layer), bukan query langsung.
     import { requireAuth } from './js/auth.js';
     import { getCompanyProfile } from './js/company.js';
-    import { getPaymentRequest } from './js/payment-request.js';
+    import { getPaymentRequest, getVendorRequestInfo } from './js/payment-request.js';
 
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -265,6 +265,24 @@
           </div>
         </div>`;
 
+      // pembayaran hutang vendor (SQL-v11.76)
+      const ven = detail.vendorInfo || null;
+      const venCur = String(h.source_currency || 'IDR').trim().toUpperCase() || 'IDR';
+
+      const vendorBlockHtml = ven ? `
+          <div class="info-block" style="grid-column:1 / -1;">
+            <div class="info-block-title">Invoice Hutang yang Dibayar</div>
+            <div class="info-block-name">${esc(ven.invoice_no || '—')}</div>
+            <div class="info-block-detail">
+              Vendor: <b>${esc(h.payee || '—')}</b><br>
+              Jumlah bayar: <b>${fmtNum(ven.invoice_amount)} ${esc(venCur)}</b>
+              ${Number(ven.invoice_rate_buy || 1) > 1 ? '@ kurs beli <b>' + fmtNum(ven.invoice_rate_buy) + '</b>' : ''}
+              = <b>${fmtMoney(ven.invoice_amount_idr)}</b><br>
+              Kurs buku invoice: <b>${fmtNum(ven.invoice_rate_book)}</b>
+              ${ven.vendor_payment_no ? ' · pembayaran: <b>' + esc(ven.vendor_payment_no) + '</b>' : ''}
+            </div>
+          </div>` : '';
+
       const holdBlockHtml = hasHold ? `
           <div class="info-block" style="grid-column:1 / -1;">
             <div class="info-block-title">Akun Penampung (Transit) &amp; Distribusi</div>
@@ -299,6 +317,7 @@
             </div>
           </div>
           ${holdBlockHtml}
+          ${vendorBlockHtml}
         </div>`;
 
       const rowsHtml = lines.length
@@ -414,11 +433,14 @@
         const id = Number(params.get('id'));
         if (!id) throw new Error('Parameter ?id= tidak ada di URL.');
 
-        const [detail, company] = await Promise.all([
+        const [detail, company, vinfo] = await Promise.all([
           getPaymentRequest(id),
-          getCompanyProfile().catch(() => null)
+          getCompanyProfile().catch(() => null),
+          getVendorRequestInfo([id]).catch(() => [])
         ]);
         if (!detail || !detail.header) throw new Error('Data payment request tidak ditemukan.');
+        const venRow = (vinfo || [])[0] || null;
+        detail.vendorInfo = venRow && venRow.pr_type === 'vendor_payment' ? venRow : null;
 
         paper.innerHTML = renderPR(detail, company || {});
         document.title = `${detail.header.pr_no || 'Payment Request'} — ${(company && company.name) || 'Sanno Accounting'}`;
