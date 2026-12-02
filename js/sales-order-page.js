@@ -2,7 +2,7 @@
 import { requireAuth, logout, getCurrentRole, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listPartners, createPartner } from './partners.js?v=11.77.1';
+import { listPartners, createPartner, suggestPartnerCode, isPartnerCodeUsed } from './partners.js?v=11.80.1';
 import { listItems } from './items.js';
 import {
   listSalesUsers, listSalesPartnerLinks, addSalesPartnerLink, deleteSalesPartnerLink
@@ -17,7 +17,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.78.0';
+const BUILD = 'v11.80.1';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -226,6 +226,9 @@ async function renderCustomerPanel() {
         }
       });
     });
+
+    // v11.80 — siapkan kode pelanggan baru berikutnya di kotak "Kode"
+    await prefillNewCustomerCode();
   } catch (err) {
     linksWrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">${esc(err.message || err)}</div>`;
   }
@@ -233,6 +236,8 @@ async function renderCustomerPanel() {
 
 // Tambah pelanggan baru (type dipaksa 'customer'; supervisor tidak boleh
 // mengubah tipe/edit data — itu wewenang admin di Master → Partner).
+// v11.80 — kode pelanggan diisi otomatis berurut (C001, C002, ...) supaya
+// tidak pernah ada pelanggan tanpa kode. Kode masih bisa diubah manual.
 async function onSaveNewCustomer() {
   const btn = document.getElementById('cpSaveBtn');
   const name  = document.getElementById('cpName').value.trim();
@@ -246,8 +251,19 @@ async function onSaveNewCustomer() {
   const oldText = btn.textContent;
   btn.textContent = 'Menyimpan...';
   try {
+    // Jaring pengaman: kalau kotak kode dikosongkan, buat nomor baru.
+    let kode = code;
+    if (!kode) {
+      kode = await suggestPartnerCode('customer');   // pelanggan -> awalan C
+      document.getElementById('cpCode').value = kode;
+    }
+    if (await isPartnerCodeUsed(kode)) {
+      toast(`Kode ${kode} sudah dipakai pelanggan lain`, true);
+      return;
+    }
+
     const created = await createPartner({
-      code: code || null,
+      code: kode,
       name,
       type: 'customer',
       phone: phone || null,
@@ -262,13 +278,25 @@ async function onSaveNewCustomer() {
     await renderCustomerPanel();   // refresh dropdown pelanggan di panel relasi
     const sel = document.getElementById('partnerSelect');
     if (sel && created && created.id != null) sel.value = String(created.id);
-    toast('Pelanggan baru tersimpan: ' + name);
+    toast('Pelanggan baru tersimpan: ' + name + ' (' + (created?.code || kode) + ')');
   } catch (err) {
-    const dup = err.code === '23505' || /duplicate|sudah ada/i.test(err.message || '');
+    const dup = err.code === '23505' || /duplicate|sudah ada|sudah dipakai/i.test(err.message || '');
     toast(dup ? 'Kode pelanggan sudah dipakai' : 'Gagal simpan pelanggan: ' + (err.message || err), true);
   } finally {
     btn.disabled = false;
     btn.textContent = oldText;
+  }
+}
+
+// v11.80 — isi kotak "Kode" pelanggan baru dengan nomor berurut berikutnya.
+async function prefillNewCustomerCode() {
+  const input = document.getElementById('cpCode');
+  if (!input) return;
+  try {
+    input.value = await suggestPartnerCode('customer');   // pelanggan baru -> C
+    input.placeholder = 'otomatis';
+  } catch (err) {
+    console.warn('[sales-order-page] gagal membuat kode pelanggan otomatis:', err?.message || err);
   }
 }
 

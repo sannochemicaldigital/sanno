@@ -2,13 +2,13 @@
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { listAccounts, createAccount, updateAccount } from './accounts.js';
-import { listPartners, createPartner, updatePartner } from './partners.js?v=11.77.1';
-import { listItems, createItem, updateItemName } from './items.js';
+import { listPartners, createPartner, updatePartner, suggestPartnerCode, isPartnerCodeUsed } from './partners.js?v=11.80.1';
+import { listItems, createItem, updateItemName, suggestItemSku, isItemSkuUsed } from './items.js?v=11.80.1';
 import { hasPermission } from './permissions.js';
 
 // v11.55.1 — penanda build untuk mendeteksi cache browser basi setelah deploy.
-document.body.dataset.build = '11.55.1';
-console.log('[master] build v11.55.1');
+document.body.dataset.build = '11.80.1';
+console.log('[master] build v11.80.1');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -46,6 +46,7 @@ const state = {
   editingAccountId: null,
   editingItemId: null,     // v11.55.0 — item yang sedang diedit nama
   canEditItem: false,      // v11.55.0 — hasil hasPermission('inventory.item.edit')
+  suggestedPartnerCode: '',  // v11.80.1 - kode usulan terakhir (agar ketikan manual tidak tertimpa)
   items: []                // v11.55.0 — cache daftar item (untuk form edit)
 };
 
@@ -90,7 +91,52 @@ const canEdit = () =>
   document.getElementById('form-account').code.addEventListener('blur', (e) => {
     e.target.value = normalizeAccountCode(e.target.value);
   });
+
+  // v11.80 — kotak Kode partner & SKU item langsung terisi nomor berurut
+  // berikutnya yang belum dipakai (sama seperti penomoran SKU di inventory).
+  await prefillPartnerCode();
+  await prefillItemSku();
+
+  // v11.80.1 - ganti Tipe partner -> kode usulan ikut berubah (C / V / T).
+  document.getElementById('form-partner').type.addEventListener('change', () => {
+    prefillPartnerCode(true);
+  });
 })();
+
+// ============================================================
+// v11.80 — KODE OTOMATIS PARTNER & SKU ITEM
+// ============================================================
+// Mengisi kotak input dengan usulan kode berikutnya. Nilainya tetap BISA
+// diubah manual; pengecekan bentrok dilakukan lagi saat Simpan.
+async function prefillPartnerCode(force = false) {
+  if (state.editingPartnerId) return;
+  const f = document.getElementById('form-partner');
+  if (!f) return;
+  const current = (f.code.value || '').trim();
+  // Kode yang DIKETIK MANUAL tidak pernah ditimpa; hanya usulan lama yang boleh
+  // diganti (force=true dipakai saat Tipe partner diubah).
+  if (!force && current && current !== state.suggestedPartnerCode) return;
+  try {
+    const code = await suggestPartnerCode(f.type.value);
+    f.code.value = code;
+    state.suggestedPartnerCode = code;
+    f.code.placeholder = 'otomatis';
+  } catch (err) {
+    console.warn('[master] gagal membuat kode partner otomatis:', err?.message || err);
+  }
+}
+
+async function prefillItemSku() {
+  if (state.editingItemId) return;
+  const f = document.getElementById('form-item');
+  if (!f) return;
+  try {
+    f.sku.value = await suggestItemSku();
+    f.sku.placeholder = 'otomatis';
+  } catch (err) {
+    console.warn('[master] gagal membuat SKU otomatis:', err?.message || err);
+  }
+}
 
 // ============================================================
 // ACCOUNTS
@@ -243,6 +289,17 @@ async function startEditPartner(id) {
     document.getElementById('partnerSubmitBtn').textContent = 'Simpan Perubahan';
     document.getElementById('partnerCancelBtn').style.display = 'inline-block';
 
+    // v11.80 — partner lama yang kodenya masih kosong: isi dengan nomor baru
+    // yang belum dipakai supaya saat disimpan langsung punya kode.
+    if (!f.code.value) {
+      try {
+        f.code.value = await suggestPartnerCode(f.type.value);
+        state.suggestedPartnerCode = f.code.value;
+      } catch (e) {
+        console.warn('[master] gagal membuat kode partner otomatis:', e?.message || e);
+      }
+    }
+
     f.scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch (err) {
     toast('Gagal memuat partner: ' + (err.message || err), true);
@@ -255,6 +312,7 @@ function cancelEditPartner() {
   f.reset();
   document.getElementById('partnerSubmitBtn').textContent = 'Simpan Partner';
   document.getElementById('partnerCancelBtn').style.display = 'none';
+  prefillPartnerCode(true);     // v11.80.1 - kode otomatis berikutnya
   toast('Edit dibatalkan');
 }
 
@@ -272,6 +330,17 @@ async function onSubmitPartner(e) {
       email: f.email.value.trim() || null
     };
 
+    // v11.80 — kode WAJIB ada dan tidak boleh sama dengan partner lain.
+    // Kalau kotak kode dikosongkan manual, diisi ulang otomatis (bukan NULL).
+    if (!payload.code) {
+      payload.code = await suggestPartnerCode(payload.type);
+      f.code.value = payload.code;
+    }
+    if (await isPartnerCodeUsed(payload.code, state.editingPartnerId)) {
+      toast(`Kode ${payload.code} sudah dipakai partner lain`, true);
+      return;
+    }
+
     if (state.editingPartnerId) {
       await updatePartner(state.editingPartnerId, payload);
       toast('Partner berhasil diperbarui');
@@ -281,12 +350,17 @@ async function onSubmitPartner(e) {
     }
 
     state.editingPartnerId = null;
+    state.suggestedPartnerCode = '';
     f.reset();
     document.getElementById('partnerSubmitBtn').textContent = 'Simpan Partner';
     document.getElementById('partnerCancelBtn').style.display = 'none';
     await renderPartners();
+    await prefillPartnerCode(true);   // v11.80.1 — siapkan kode untuk partner berikutnya
   } catch (err) {
-    toast('Gagal simpan partner: ' + (err.message || err), true);
+    const dup = err.code === '23505' || /duplicate|sudah ada|sudah dipakai/i.test(err.message || '');
+    toast(dup
+      ? `Gagal simpan partner: kode "${f.code.value.trim()}" sudah dipakai`
+      : 'Gagal simpan partner: ' + (err.message || err), true);
   } finally {
     btn.disabled = false;
   }
@@ -371,6 +445,7 @@ function cancelEditItem() {
   document.getElementById('itemCancelBtn').style.display = 'none';
   document.getElementById('itemEditInfo').style.display = 'none';
   document.getElementById('itemFormTitle').textContent = 'Tambah Item';
+  prefillItemSku();        // v11.80 — SKU otomatis berikutnya
   toast('Edit dibatalkan');
 }
 
@@ -385,8 +460,19 @@ async function onSubmitItem(e) {
       await updateItemName(state.editingItemId, f.name.value.trim());
       toast('Nama item berhasil diperbarui');
     } else {
+      // v11.80 — SKU wajib ada dan tidak boleh sama dengan item lain.
+      // Kalau kotak SKU dikosongkan manual, diisi ulang otomatis berurut.
+      let sku = f.sku.value.trim();
+      if (!sku) {
+        sku = await suggestItemSku();
+        f.sku.value = sku;
+      }
+      if (await isItemSkuUsed(sku)) {
+        toast(`SKU ${sku} sudah dipakai item lain`, true);
+        return;
+      }
       await createItem({
-        sku: f.sku.value.trim(),
+        sku,
         name: f.name.value.trim(),
         unit: f.unit.value.trim() || 'pcs',
         min_stock: Number(f.min_stock.value) || 0
@@ -405,8 +491,12 @@ async function onSubmitItem(e) {
     document.getElementById('itemEditInfo').style.display = 'none';
     document.getElementById('itemFormTitle').textContent = 'Tambah Item';
     await renderItems();
+    await prefillItemSku();       // v11.80 — SKU berikutnya untuk item baru
   } catch (err) {
-    toast('Gagal simpan item: ' + (err.message || err), true);
+    const dup = err.code === '23505' || /duplicate|sudah ada|sudah dipakai/i.test(err.message || '');
+    toast(dup
+      ? `Gagal simpan item: SKU "${f.sku.value.trim()}" sudah dipakai`
+      : 'Gagal simpan item: ' + (err.message || err), true);
   } finally {
     btn.disabled = false;
   }

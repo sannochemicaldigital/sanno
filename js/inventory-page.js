@@ -5,7 +5,7 @@ import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 // v11.57.1 — pakai query versi supaya browser/edge tidak menyajikan items.js LAMA
 // (gejala: "does not provide an export named 'deleteItem'" = js/items.js belum ter-deploy).
-import { listItems, createItem, deleteItem, getItemUsage } from './items.js?v=11.57.1';
+import { listItems, createItem, deleteItem, getItemUsage, suggestItemSku, isItemSkuUsed } from './items.js?v=11.80.1';
 import { supabase } from './supabase-client.js';
 import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from './units.js';
 import {
@@ -14,7 +14,7 @@ import {
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.57.1';
+const BUILD = 'v11.80.1';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -190,6 +190,9 @@ const scFilter = { search: '', categoryId: '', visible: '' };
 
   if (perms.create)  document.getElementById('form-new-item').addEventListener('submit', onCreateItem);
   if (perms.stockIn) document.getElementById('form-stock-in').addEventListener('submit', onStockIn);
+
+  // v11.80 — SKU untuk item baru langsung terisi nomor berurut berikutnya
+  if (perms.create) await prefillItemSkuForm();
 
   document.querySelectorAll('.tabs button').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -1037,6 +1040,19 @@ function optNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+// v11.80 — isi kotak SKU form item baru dengan nomor berurut yang belum
+// dipakai (SKU-051, ...). Nilainya tetap bisa diubah manual.
+async function prefillItemSkuForm() {
+  const f = document.getElementById('form-new-item');
+  if (!f || !f.sku) return;
+  try {
+    f.sku.value = await suggestItemSku();
+    f.sku.placeholder = 'otomatis';
+  } catch (err) {
+    console.warn('[inventory-page] gagal membuat SKU otomatis:', err?.message || err);
+  }
+}
+
 async function onCreateItem(e) {
   e.preventDefault();
   if (!perms.create) { toast('Tidak ada akses buat item', true); return; }
@@ -1061,8 +1077,19 @@ async function onCreateItem(e) {
       throw new Error('Item satuan kg: isi kemasan diisi di kolom "Isi Kemasan (kg)"');
     }
 
+    // v11.80 — SKU wajib & tidak boleh sama dengan item lain. Kalau kotak
+    // dikosongkan manual, diisi ulang otomatis berurut.
+    let sku = (f.sku.value || '').trim();
+    if (!sku) {
+      sku = await suggestItemSku();
+      f.sku.value = sku;
+    }
+    if (await isItemSkuUsed(sku)) {
+      throw new Error(`SKU ${sku} sudah dipakai item lain`);
+    }
+
     await createItem({
-      sku: f.sku.value.trim(),
+      sku,
       name: f.name.value.trim(),
       unit: unitVal,
       min_stock: Number(f.min_stock.value) || 0,
@@ -1078,6 +1105,7 @@ async function onCreateItem(e) {
     f.unit.value = pcsOpt ? 'pcs' : '';
     f.min_stock.value = 0;
     await loadAll();
+    await prefillItemSkuForm();   // v11.80 — SKU berikutnya untuk item baru
   } catch (err) {
     toast('Gagal: ' + (err.message || err), true);
   } finally {

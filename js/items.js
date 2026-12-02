@@ -1,5 +1,6 @@
 // js/items.js
 import { supabase } from './supabase-client.js';
+import { suggestNextCode } from './code-seq.js?v=11.80.1';
 
 export async function listItems() {
   const { data, error } = await supabase
@@ -43,36 +44,78 @@ export async function updateItemName(id, name) {
   return data;
 }
 
-// v11.57 — form Tambah Item di tab Inventory di lengkapi kemasan (drum) dan
+// ============================================================
+// v11.80 — SKU OTOMATIS (SKU-001, SKU-002, ...)
+// ============================================================
+// Semua SKU yang sudah dipakai, TERMASUK item non-aktif (item non-aktif masih
+// dirujuk dokumen lama, jadi SKU-nya tidak boleh dipakai ulang).
+export async function listItemSkus() {
+  const { data, error } = await supabase.from('items').select('sku');
+  if (error) throw error;
+  return (data || []).map(r => r.sku);
+}
+
+// Usulan SKU berikutnya, mis. SKU terakhir SKU-050 -> "SKU-051".
+export async function suggestItemSku() {
+  const skus = await listItemSkus();
+  return suggestNextCode(skus, { prefix: 'SKU-', width: 3 });
+}
+
+// Cek SKU sudah dipakai item lain (tidak peka huruf besar/kecil).
+export async function isItemSkuUsed(sku, excludeId = null) {
+  const kode = String(sku ?? '').trim();
+  if (!kode) return false;
+  const { data, error } = await supabase.from('items').select('id, sku');
+  if (error) throw error;
+  const want = kode.toUpperCase();
+  return (data || []).some(r =>
+    Number(r.id) !== Number(excludeId ?? 0) &&
+    String(r.sku ?? '').trim().toUpperCase() === want
+  );
+}
+
+// v11.80 — form Tambah Item di lengkapi kemasan (drum) dan
 // nama beli/jual. Semua kolom opsional; bila kosong dikirim NULL.
 //   * packaging_nama      = label kemasan ("Drum", "Jerigen" ...)
 //   * packaging_isi_kg    = isi kemasan dalam kg   (dipakai item satuan kg)
 //   * packaging_isi_ltr   = isi kemasan dalam ltr  (dipakai item satuan ltr)
 //   * nama_beli/nama_jual = nama alternatif pada dokumen pembelian/penjualan
 // Kolom stok & HPP tetap dipaksa 0 (syarat RLS `items_insert` untuk gudang).
+// v11.80 — SKU kosong diisi OTOMATIS berurut (SKU-051, ...). Bila dua user
+// menyimpan bersamaan dan bentrok UNIQUE (23505), SKU dibuat ulang sekali.
 export async function createItem({
   sku, name, unit = 'pcs', min_stock = 0,
   nama_beli = null, nama_jual = null,
   packaging_nama = null, packaging_isi_kg = null, packaging_isi_ltr = null
 }) {
-  const { data, error } = await supabase
-    .from('items')
-    .insert({
-      sku,
-      name,
-      unit,
-      min_stock,
-      stock_qty: 0,       // WAJIB 0 untuk gudang
-      avg_cost: 0,        // WAJIB 0 untuk gudang
-      is_active: true,
-      nama_beli: nama_beli || null,
-      nama_jual: nama_jual || null,
-      packaging_nama: packaging_nama || null,
-      packaging_isi_kg: packaging_isi_kg ?? null,
-      packaging_isi_ltr: packaging_isi_ltr ?? null
-    })
-    .select()
-    .single();
+  const payload = {
+    sku: sku ? String(sku).trim() : '',
+    name,
+    unit,
+    min_stock,
+    stock_qty: 0,       // WAJIB 0 untuk gudang
+    avg_cost: 0,        // WAJIB 0 untuk gudang
+    is_active: true,
+    nama_beli: nama_beli || null,
+    nama_jual: nama_jual || null,
+    packaging_nama: packaging_nama || null,
+    packaging_isi_kg: packaging_isi_kg ?? null,
+    packaging_isi_ltr: packaging_isi_ltr ?? null
+  };
+
+  let autoSku = false;
+  if (!payload.sku) {
+    payload.sku = await suggestItemSku();
+    autoSku = true;
+  }
+
+  let { data, error } = await supabase.from('items').insert(payload).select().single();
+
+  if (error && autoSku && error.code === '23505') {
+    payload.sku = await suggestItemSku();        // daftar sudah memuat SKU yang bentrok
+    ({ data, error } = await supabase.from('items').insert(payload).select().single());
+  }
+
   if (error) throw error;
   return data;
 }
