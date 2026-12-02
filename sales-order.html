@@ -108,6 +108,58 @@
       </form>
     </div>
 
+    <!-- KELOLA PELANGGAN & RELASI SALES (v11.78)
+         Tampil hanya untuk supervisor / admin / superadmin.
+         Supervisor: boleh TAMBAH pelanggan & TAMBAH relasi sales↔pelanggan,
+         TIDAK boleh edit / hapus (tombol Hapus hanya admin & superadmin). -->
+    <div class="card" id="customerPanel" style="display:none;">
+      <h3 style="margin-top:0;font-size:16px;">Kelola Pelanggan &amp; Relasi Sales</h3>
+      <div style="font-size:12px;color:#6b7280;margin-bottom:12px;">
+        Tambah pelanggan baru, lalu tautkan ke sales agar sales tersebut bisa membuat SO untuk pelanggan itu.
+        Edit / hapus data hanya bisa dilakukan admin.
+      </div>
+
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(160px,1fr));">
+        <div class="form-row">
+          <label>Nama Pelanggan <span style="color:#b91c1c;">*</span></label>
+          <input id="cpName" placeholder="Nama pelanggan baru" autocomplete="off">
+        </div>
+        <div class="form-row">
+          <label>Kode (opsional)</label>
+          <input id="cpCode" placeholder="mis. C001" autocomplete="off">
+        </div>
+        <div class="form-row">
+          <label>Telepon</label>
+          <input id="cpPhone" placeholder="08xx" autocomplete="off">
+        </div>
+        <div class="form-row">
+          <label>Email</label>
+          <input id="cpEmail" type="email" placeholder="nama@perusahaan.com" autocomplete="off">
+        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <button type="button" class="btn btn-primary" id="cpSaveBtn">Simpan Pelanggan Baru</button>
+      </div>
+
+      <hr style="margin:16px 0;border:none;border-top:1px solid #e5e7eb;">
+
+      <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(200px,1fr));">
+        <div class="form-row">
+          <label>Sales</label>
+          <select id="cpSales"><option value="">— pilih sales —</option></select>
+        </div>
+        <div class="form-row">
+          <label>Pelanggan</label>
+          <select id="cpPartner"><option value="">— pilih pelanggan —</option></select>
+        </div>
+      </div>
+      <div style="margin-top:8px;">
+        <button type="button" class="btn btn-primary" id="cpLinkBtn">Tautkan Sales ↔ Pelanggan</button>
+      </div>
+
+      <div id="cpLinks" style="margin-top:12px;"></div>
+    </div>
+
     <!-- DAFTAR SO -->
     <div class="card">
       <h3 style="margin-top:0;font-size:16px;">Daftar Sales Order</h3>
@@ -201,6 +253,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.77.2"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.78.0"></script>
 </body>
 </html>
