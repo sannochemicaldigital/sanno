@@ -251,3 +251,120 @@ export async function getExchangeRate(currency = 'USD', date = null) {
 export async function listHoldingAccounts() {
   return listSourceAccounts();
 }
+
+// ============================================================
+// PEMBAYARAN HUTANG VENDOR (SQL-v11.76) — 1 PR = 1 INVOICE
+// ------------------------------------------------------------
+// PR tipe 'vendor_payment' menyimpan invoice hutang + jumlah bayar di header.
+// Rincian (1 baris debit 2-1100 / 2-1101) DIBENTUK SERVER, frontend tidak
+// mengirim 'lines'. Eksekusi memanggil add_purchase_payment_detail di server
+// sehingga sisa hutang invoice otomatis berkurang.
+// ============================================================
+
+// Kolom tambahan header yang belum dikembalikan list_payment_requests /
+// get_payment_request. Dibaca langsung (RLS payment_requests: SELECT saja).
+export async function getVendorRequestInfo(ids = []) {
+  const list = (Array.isArray(ids) ? ids : [ids])
+    .map(Number).filter(n => Number.isFinite(n) && n > 0);
+  if (!list.length) return [];
+
+  const { data, error } = await supabase
+    .from('payment_requests')
+    .select(`id, pr_type, invoice_id, invoice_no, invoice_amount,
+             invoice_amount_idr, invoice_rate_book, invoice_rate_buy,
+             vendor_payment_id, vendor_payment_no`)
+    .in('id', list);
+  if (error) throw error;
+  return data || [];
+}
+
+// Invoice hutang yang masih bisa dibayar (posted / partial) + sisa dalam mata
+// uang invoice. Pola sama dengan js/hutang-page.js (agregat alokasi dihitung
+// di frontend karena view sisa belum ada).
+export async function listPayableInvoices() {
+  const { data: invs, error } = await supabase
+    .from('purchase_invoices')
+    .select(`id, invoice_no, partner_id, currency, exchange_rate,
+             total_idr, total_usd, status, due_date,
+             partner:partners(name)`)
+    .in('status', ['posted', 'partial'])
+    .order('invoice_no', { ascending: true });
+  if (error) throw error;
+
+  // Alokasi diambil HANYA untuk invoice yang masih terbuka, dan dipecah per 100
+  // id: Supabase membatasi 1000 baris per permintaan, jadi tanpa filter ini sisa
+  // hutang bisa tampak lebih besar dari sebenarnya saat tabel alokasi sudah besar.
+  const ids = (invs || []).map(i => Number(i.id)).filter(n => Number.isFinite(n));
+  const allocs = [];
+  const CHUNK = 100;
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const { data: part, error: e2 } = await supabase
+      .from('purchase_payment_allocations')
+      .select('invoice_id, amount, purchase_payments!inner(deleted_at)')
+      .in('invoice_id', ids.slice(i, i + CHUNK))
+      .is('purchase_payments.deleted_at', null);
+    if (e2) throw e2;
+    (part || []).forEach(r => allocs.push(r));
+  }
+
+  const paidMap = new Map();
+  (allocs || []).forEach(r => {
+    const id = Number(r.invoice_id);
+    paidMap.set(id, (paidMap.get(id) || 0) + Number(r.amount || 0));
+  });
+
+  return (invs || []).map(i => {
+    const paid = paidMap.get(Number(i.id)) || 0;
+    const total = String(i.currency).toUpperCase() === 'USD'
+      ? Number(i.total_usd || 0)
+      : Number(i.total_idr || 0);
+    return {
+      ...i,
+      currency: String(i.currency).toUpperCase(),
+      partner_name: i.partner?.name || '',
+      paid_amount: paid,
+      sisa: Math.max(0, Math.round((total - paid) * 100) / 100)
+    };
+  }).filter(i => i.sisa > 0.004);
+}
+
+// payload = { pr_date, needed_date, source_account_code, invoice_no,
+//             amount (mata uang invoice), exchange_rate_buy (wajib utk USD),
+//             notes }
+export async function createVendorPaymentRequest(payload) {
+  const { data, error } = await supabase.rpc('create_vendor_payment_request', {
+    p_payload: payload
+  });
+  if (error) throw error;
+  return data;
+}
+
+// payload sama seperti create (semua opsional; nilai lama dipakai bila kosong).
+export async function saveVendorPaymentRequest(id, payload) {
+  const { data, error } = await supabase.rpc('save_vendor_payment_request', {
+    p_request_id: id,
+    p_payload: payload
+  });
+  if (error) throw error;
+  return data;
+}
+
+// approved -> executed: membuat PAY-YYYYMM-NNNN + jurnal dan memotong hutang.
+export async function executeVendorPaymentRequest(id) {
+  const { data, error } = await supabase.rpc('execute_vendor_payment_request', {
+    p_request_id: id
+  });
+  if (error) throw error;
+  return data;
+}
+
+// executed -> cancelled: reversal REV-* lewat delete_purchase_payment.
+export async function unpostVendorPaymentRequest(id, reason = null) {
+  const { data, error } = await supabase.rpc('unpost_vendor_payment_request', {
+    p_request_id: id,
+    p_reason: reason || null
+  });
+  if (error) throw error;
+  return data;
+}
+
