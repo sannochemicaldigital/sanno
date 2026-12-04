@@ -82,7 +82,8 @@
             </thead>
             <tbody id="soLines">
               <tr class="so-line-placeholder">
-                <td><select disabled><option>— pilih item —</option></select></td>
+                <td><select disabled><option>— pilih item —</option></select>
+                  <div class="line-display-preview">Cetak: —</div></td>
                 <td class="num"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
                 <td class="num"><input type="text" disabled class="pl-readonly" placeholder="—"></td>
                 <td class="num"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
@@ -251,8 +252,24 @@
       background: #f9fafb;
       opacity: 0.7;
     }
+    /* v11.86 — nama yang akan tercetak (dagang / jual / beli) */
+    .so-line-table .line-display-preview {
+      margin-top: 3px;
+      font-size: 11px;
+      line-height: 1.35;
+      color: #4b5563;
+      word-break: break-word;
+    }
+    .so-line-table .line-display-preview.is-custom { color: #075985; }
+    .so-line-table .line-display-preview.is-jual   { color: #065f46; }
+    .so-line-table .line-display-preview .src {
+      margin-left: 4px;
+      font-size: 10px;
+      color: #9ca3af;
+      white-space: nowrap;
+    }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.80.1"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.86.0"></script>
 </body>
 </html>
