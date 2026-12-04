@@ -18,7 +18,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.88.0';
+const BUILD = 'v11.89.0';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -682,7 +682,10 @@ async function onSubmit(e) {
   const btn = document.getElementById('saveBtn');
   const isEditing = state.editingId !== null;
 
-  if (isEditing && !state.perms.edit) { toast('Tidak ada akses edit SO', true); return; }
+  if (isEditing && !state.perms.edit) {
+    toast('Tidak ada akses edit SO. Minta admin mengaktifkan izin "Edit SO draft" (sales.order.edit) untuk role Anda.', true);
+    return;
+  }
   if (!isEditing && !state.perms.create) { toast('Tidak ada akses buat SO', true); return; }
 
   btn.disabled = true;
@@ -811,7 +814,10 @@ async function renderSOList() {
 // EDIT SO
 // ============================================================
 async function onEdit(soId) {
-  if (!state.perms.edit) { toast('Tidak ada akses edit SO', true); return; }
+  if (!state.perms.edit) {
+    toast('Tidak ada akses edit SO. Minta admin mengaktifkan izin "Edit SO draft" (sales.order.edit) untuk role Anda.', true);
+    return;
+  }
   try {
     const so = await getSO(soId);
     if (so.status !== 'draft') throw new Error('Hanya draft yang bisa diedit');
@@ -820,6 +826,16 @@ async function onEdit(soId) {
     const f = document.getElementById('form-so');
     f.so_date.value = so.so_date;
     f.partner_id.value = so.partner_id;
+    // v11.89 — pelanggan SO ini bisa saja sudah tidak ada di daftar relasi
+    // sales (dropdown dibatasi sales_partners). Tetap tampilkan supaya draft
+    // bisa dibuka/diupdate; validasi akhir tetap di RPC edit_sales_order().
+    if (String(f.partner_id.value) !== String(so.partner_id)) {
+      const opt = document.createElement('option');
+      opt.value = String(so.partner_id);
+      opt.textContent = `${so.partners?.name || `#${so.partner_id}`} (di luar relasi)`;
+      f.partner_id.appendChild(opt);
+      f.partner_id.value = String(so.partner_id);
+    }
     f.description.value = so.description || '';
     f.payment_terms_days.value = String(so.payment_terms_days ?? 30);
 

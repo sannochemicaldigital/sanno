@@ -100,18 +100,15 @@ export async function createSO({
 export async function editSO(soId, {
   so_date, partner_id, description, lines, payment_terms_days = 30
 }) {
-  const dueDate = new Date(
-    new Date(so_date).getTime() + payment_terms_days * 24 * 60 * 60 * 1000
-  ).toISOString().slice(0, 10);
-
-  const { error: hErr } = await supabase
-    .from('sales_orders')
-    .update({
-      payment_terms_days,
-      due_date: dueDate
-    })
-    .eq('id', soId);
-  if (hErr) throw hErr;
+  // v11.89 — jatuh tempo diubah lewat RPC, BUKAN update langsung ke tabel.
+  // UPDATE langsung ke sales_orders diblokir RLS "so_modify_admin" (hanya
+  // admin/superadmin), sehingga role sales gagal menyimpan draft-nya
+  // sendiri. RPC ini menegakkan aturan: draft saja + SO milik sendiri.
+  const { error: tErr } = await supabase.rpc('set_so_payment_terms', {
+    p_so_id: soId,
+    p_payment_terms_days: payment_terms_days
+  });
+  if (tErr) throw tErr;
 
   const { error } = await supabase.rpc('edit_sales_order', {
     p_so_id: soId,
