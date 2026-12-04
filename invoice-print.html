@@ -121,6 +121,14 @@
       padding: 8px 10px; border-bottom: 1px solid #e5e7eb; vertical-align: top;
     }
     .items-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    /* v11.88 — catatan padanan satuan (mis. "(320 kg)" atau "= 2 drum") */
+    .items-table td .line-alt {
+      font-size: 10px;
+      font-weight: 400;
+      color: #6b7280;
+      line-height: 1.3;
+      margin-top: 2px;
+    }
     .items-table tbody tr:last-child td { border-bottom: 1px solid #d1d5db; }
     .items-table tfoot td { padding: 8px 10px; font-weight: 600; }
     .items-table tfoot td.label { text-align: right; color: #374151; }
@@ -225,6 +233,11 @@
     import { listBankAccounts } from './js/bank-accounts.js';
     import { supabase } from './js/supabase-client.js';
 
+    // v11.88 — penanda build (verifikasi cache di browser / edge Vercel)
+    const BUILD = 'v11.88.0';
+    document.body.dataset.build = BUILD;
+    console.log('[invoice-print] build', BUILD);
+
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
       '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
     }[c]));
@@ -238,6 +251,36 @@
       return Number(n || 0).toLocaleString('id-ID', {
         minimumFractionDigits: 0, maximumFractionDigits: 4
       });
+    }
+
+    // ============================================================
+    // v11.88 — SATUAN JUAL & KEMASAN (konvensi sama dengan halaman SO)
+    //   sell_unit='drum' -> qty & harga yang tercetak adalah per kemasan;
+    //   catatan kecil di bawah qty menampilkan padanan satuan dasar.
+    //   sell_unit kosong/NULL (SO lama) -> dianggap jual satuan dasar.
+    // ============================================================
+    const LTR_UNITS = new Set(['ltr', 'liter', 'lt']);
+
+    function packInfoOf(l) {
+      const it = l.items || {};
+      const baseUnit = String(it.unit || '').trim();
+      const isLtr = LTR_UNITS.has(baseUnit.toLowerCase());
+      const isi = Number(l.pack_size) ||
+        Number(isLtr ? it.packaging_isi_ltr : it.packaging_isi_kg) || 0;
+      const label = String(l.pack_label || it.packaging_nama || '').trim() || 'Drum';
+      return { label, isi: isi > 0 ? isi : 0, baseUnit };
+    }
+
+    // "2 drum" / "2 drum + 50 kg" / "50 kg (belum 1 drum)"
+    function fmtPacksOf(qtyBase, pack) {
+      const q = Number(qtyBase) || 0;
+      if (!pack || !pack.isi || q <= 0) return '';
+      const label = String(pack.label || 'Drum').toLowerCase();
+      const full = Math.floor(q / pack.isi + 1e-9);
+      const rest = q - full * pack.isi;
+      if (Math.abs(rest) < 1e-6) return `${fmtQty(full)} ${label}`;
+      if (full === 0) return `${fmtQty(rest)} ${pack.baseUnit} (belum 1 ${label})`;
+      return `${fmtQty(full)} ${label} + ${fmtQty(rest)} ${pack.baseUnit}`;
     }
     function fmtDate(d) {
       if (!d) return '—';
@@ -303,7 +346,7 @@
         // Fetch lines — v7.F3: tambah display_name, display_name_source
         const { data: lines, error: lErr } = await supabase
           .from('sales_order_lines')
-          .select('*, display_name, display_name_source, items!inner(sku, name, unit)')
+          .select('*, display_name, display_name_source, items!inner(sku, name, unit, packaging_nama, packaging_isi_kg, packaging_isi_ltr)')
           .eq('so_id', soId)
           .order('id');
         if (lErr) throw lErr;
@@ -417,14 +460,32 @@
       lines.forEach((l, i) => {
         // v7.F3 — pakai display_name (fallback ke items.name)
         const displayLabel = l.display_name || l.items.name;
+
+        // v11.88 — cetak sesuai SATUAN JUAL yang dipilih di SO
+        const pack = packInfoOf(l);
+        const isDrum = l.sell_unit === 'drum' && Number(l.sell_qty) > 0;
+        const qtyTxt = fmtQty(isDrum ? l.sell_qty : l.qty);
+        const unitTxt = isDrum
+          ? `${pack.label}${pack.isi ? ' ' + fmtQty(pack.isi) + ' ' + (l.items.unit || '') : ''}`.trim()
+          : (l.items.unit || '');
+        const priceTxt = fmtMoney(isDrum ? l.sell_unit_price : l.unit_price);
+
+        // catatan kecil: jual drum -> "(320 kg)"; jual kg -> "= 2 drum"
+        let alt = '';
+        if (isDrum) {
+          alt = `(${fmtQty(l.qty)} ${esc(l.items.unit || '')})`;
+        } else if (fmtPacksOf(l.qty, pack)) {
+          alt = `= ${esc(fmtPacksOf(l.qty, pack))}`;
+        }
+
         itemsHtml += `
           <tr>
             <td style="text-align:center;">${i + 1}</td>
             <td>${esc(l.items.sku)}</td>
             <td>${esc(displayLabel)}</td>
-            <td class="num">${fmtQty(l.qty)}</td>
-            <td>${esc(l.items.unit)}</td>
-            <td class="num">${fmtMoney(l.unit_price)}</td>
+            <td class="num">${qtyTxt}${alt ? `<div class="line-alt">${alt}</div>` : ''}</td>
+            <td>${esc(unitTxt)}</td>
+            <td class="num">${priceTxt}</td>
             <td class="num">${fmtMoney(l.subtotal)}</td>
           </tr>`;
       });

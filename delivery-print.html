@@ -158,6 +158,31 @@
       font-style: italic;
       margin-top: 2px;
     }
+    /* v11.87 — kolom kemasan (drum/jerigen) untuk hitung fisik di lapangan */
+    .items-table td.pack { font-size: 11px; color: #374151; }
+    .items-table td.packs {
+      text-align: right;
+      font-weight: 700;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .items-table td.packs .loose {
+      font-weight: 400;
+      color: #6b7280;
+      font-size: 11px;
+    }
+    .pack-summary {
+      margin: -8px 0 18px;
+      padding: 8px 12px;
+      background: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-left: 4px solid #2563eb;
+      border-radius: 6px;
+      font-size: 11px;
+      color: #374151;
+      line-height: 1.6;
+    }
+    .pack-summary b { color: #1a1a1a; }
     /* Catatan dokumen (harga tidak dicantumkan) */
     .doc-note {
       margin-top: 14px;
@@ -262,6 +287,11 @@
     import { getCompanyProfile } from './js/company.js';
     import { supabase } from './js/supabase-client.js';
 
+    // v11.88 — penanda build (verifikasi cache di browser / edge Vercel)
+    const BUILD = 'v11.88.0';
+    document.body.dataset.build = BUILD;
+    console.log('[delivery-print] build', BUILD);
+
     // ============================================================
     // UTIL
     // ============================================================
@@ -296,6 +326,65 @@
     }
 
     // ============================================================
+    // KEMASAN (v11.87)
+    // Orang lapangan menghitung jumlah kemasan (drum/jerigen) DULU,
+    // baru menimbang beratnya. Sumber data = master item, konvensi
+    // sama dengan Inventory: satuan dasar items.unit ('kg'/'ltr'),
+    // isi kemasan diambil dari packaging_isi_ltr (unit ltr) atau
+    // packaging_isi_kg (selain ltr).
+    // ============================================================
+    function packInfo(item, line = null) {
+      const rawUnit = String(item?.unit || '').toLowerCase();
+      const isLtr = rawUnit === 'ltr';
+      const baseLabel = rawUnit || 'kg';
+
+      // v11.88 — utamakan SNAPSHOT kemasan saat SO dibuat (kalau ada),
+      // supaya cetak ulang DO lama tidak berubah saat master item diedit.
+      const snapSize = Number(line?.pack_size) || 0;
+      const snapLabel = String(line?.pack_label || '').trim();
+      const isi = snapSize > 0
+        ? snapSize
+        : (Number(isLtr ? item?.packaging_isi_ltr : item?.packaging_isi_kg) || 0);
+      const packLabel = snapLabel ||
+        String(item?.packaging_nama || 'Drum').trim() || 'Drum';
+      return { isLtr, baseLabel, isi, packLabel };
+    }
+
+    function fmtNum(n) {
+      return Number(n || 0).toLocaleString('id-ID', {
+        minimumFractionDigits: 0, maximumFractionDigits: 2
+      });
+    }
+
+    // Pecah qty dasar jadi kemasan penuh + sisa ("2 drum + 50 ltr")
+    function packBreakdown(qty, info) {
+      const q = Number(qty) || 0;
+      if (!(info.isi > 0) || q <= 0) return { full: 0, rest: 0 };
+      const full = Math.floor(q / info.isi + 1e-9);
+      let rest = +(q - full * info.isi).toFixed(4);
+      if (rest < 0.0001) rest = 0;
+      return { full, rest };
+    }
+
+    // Teks jumlah kemasan untuk satu baris
+    function fmtPacks(qty, info) {
+      if (!(info.isi > 0)) return '—';
+      const { full, rest } = packBreakdown(qty, info);
+      const parts = [];
+      if (full > 0) parts.push(`${fmtNum(full)} ${esc(info.packLabel.toLowerCase())}`);
+      if (rest > 0) {
+        parts.push(`<span class="loose">${full > 0 ? '+ ' : ''}${fmtNum(rest)} ${esc(info.baseLabel)}</span>`);
+      }
+      return parts.length ? parts.join(' ') : '—';
+    }
+
+    // Teks "Drum 200 ltr" (isi kemasan)
+    function fmtPackSize(info) {
+      if (!(info.isi > 0)) return '—';
+      return `${esc(info.packLabel)} ${fmtNum(info.isi)} ${esc(info.baseLabel)}`;
+    }
+
+    // ============================================================
     // INIT
     // ============================================================
     (async () => {
@@ -327,9 +416,13 @@
         if (doErr) throw doErr;
 
         // 3. Fetch lines — hanya barang + qty (tanpa harga)
+        //    v11.87 — sekalian ambil data kemasan dari master item
+        //    v11.88 — pakai `*` supaya snapshot pack_label/pack_size (SQL-v11.87)
+        //             ikut terbaca bila sudah ada; kalau belum ada, otomatis
+        //             fallback ke master item (tidak error).
         const { data: lines, error: lErr } = await supabase
           .from('sales_order_lines')
-          .select('id, item_id, qty, memo, display_name, display_name_source, items!inner(sku, name, unit)')
+          .select('*, items!inner(sku, name, unit, packaging_nama, packaging_isi_kg, packaging_isi_ltr)')
           .eq('so_id', doData.sales_orders.id)
           .order('id');
         if (lErr) throw lErr;
@@ -342,10 +435,31 @@
         const partner = so.partners;
 
         let itemsHtml = '';
+        // v11.87 — akumulasi kemasan untuk ringkasan hitung fisik
+        const packTotals = new Map();   // "Drum|200|ltr" -> { packLabel, isi, baseLabel, count }
+        const looseTotals = new Map();  // "ltr" -> qty sisa
+
         lines.forEach((l, i) => {
           // v7.F4a — pakai display_name (fallback ke items.name)
           const displayLabel = l.display_name || l.items.name;
           const memo = String(l.memo || '').trim();
+
+          // v11.87 — kemasan: hitung drum/jerigen dari qty dasar
+          // v11.88 — pakai snapshot pack_label/pack_size di baris SO bila ada
+          const info = packInfo(l.items, l);
+          const packs = packBreakdown(l.qty, info);
+          if (info.isi > 0) {
+            if (packs.full > 0) {
+              const key = `${info.packLabel}|${info.isi}|${info.baseLabel}`;
+              const cur = packTotals.get(key) || { ...info, count: 0 };
+              cur.count += packs.full;
+              packTotals.set(key, cur);
+            }
+            if (packs.rest > 0) {
+              looseTotals.set(info.baseLabel, (looseTotals.get(info.baseLabel) || 0) + packs.rest);
+            }
+          }
+
           itemsHtml += `
             <tr>
               <td style="text-align:center;">${i + 1}</td>
@@ -354,10 +468,29 @@
                 ${esc(displayLabel)}
                 ${memo ? `<div class="item-memo">${esc(memo)}</div>` : ''}
               </td>
+              <td class="pack">${fmtPackSize(info)}</td>
+              <td class="packs">${fmtPacks(l.qty, info)}</td>
               <td class="num qty">${fmtQty(l.qty)}</td>
               <td>${esc(l.items.unit)}</td>
             </tr>`;
         });
+
+        // Ringkasan total kemasan (hanya bila ada kemasan terhitung)
+        const packSummaryParts = [];
+        packTotals.forEach(t => packSummaryParts.push(
+          `<b>${fmtNum(t.count)}</b> ${esc(t.packLabel.toLowerCase())} ${fmtNum(t.isi)} ${esc(t.baseLabel)}`
+        ));
+        const looseParts = [];
+        looseTotals.forEach((q, u) => looseParts.push(`${fmtNum(q)} ${esc(u)}`));
+        const packSummaryHtml = (packSummaryParts.length || looseParts.length)
+          ? `
+          <div class="pack-summary">
+            Total kemasan: ${packSummaryParts.length ? packSummaryParts.join(' &middot; ') : '—'}
+            ${looseParts.length
+              ? `<span style="color:#6b7280;">(sisa tidak penuh: ${looseParts.join(' &middot; ')})</span>`
+              : ''}
+          </div>`
+          : '';
 
         paper.innerHTML = `
           <div class="company-header">
@@ -408,20 +541,27 @@
           <table class="items-table">
             <thead>
               <tr>
-                <th style="width:34px;text-align:center;">No</th>
-                <th style="width:110px;">SKU</th>
+                <th style="width:32px;text-align:center;">No</th>
+                <th style="width:104px;">SKU</th>
                 <th>Nama Barang</th>
-                <th class="num" style="width:90px;">Qty</th>
-                <th style="width:70px;">Satuan</th>
+                <th style="width:96px;">Kemasan</th>
+                <th class="num" style="width:104px;">Jml Kemasan</th>
+                <th class="num" style="width:80px;">Qty</th>
+                <th style="width:56px;">Satuan</th>
               </tr>
             </thead>
             <tbody>
-              ${itemsHtml || '<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Tidak ada item</td></tr>'}
+              ${itemsHtml || '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Tidak ada item</td></tr>'}
             </tbody>
           </table>
 
+          ${packSummaryHtml}
+
           <div class="doc-note">
-            Dokumen ini hanya memuat daftar barang dan jumlah yang dikirim.
+            Dokumen ini hanya memuat daftar barang, kemasan, dan jumlah yang dikirim.
+            <b>Jumlah kemasan</b> dihitung dari isi kemasan pada master item
+            (contoh: 1 Drum = 200 ltr); angka bertanda <i>+ …</i> adalah sisa yang
+            tidak penuh satu kemasan dan perlu ditimbang tersendiri.
             Harga, PPN, dan nilai transaksi <b>tidak dicantumkan</b> pada Delivery Order —
             rincian lengkap harga ada pada <b>Invoice</b>.
           </div>
