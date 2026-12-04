@@ -789,3 +789,34 @@ body.freeze-head .tab-panel .table-wrap > table > tfoot td {
   flex-wrap: wrap;
 }
 
+
+/* ==== Form Partner (master.html) — lebar field mengikuti panjang isi ====
+   v11.92.4: sebelumnya semua field memakai .grid (minmax(160px,1fr)) sehingga
+   lebarnya seragam ±23 karakter. Sekarang Kode cukup 6 karakter, Tipe 10
+   karakter, Nama di dokumen 33ch (+10) dan tiap baris Alamat 43ch (+20).
+   Caranya: baris field jadi flex-wrap — tiap .form-row selebar isinya sendiri
+   (label atau input, mana yang lebih lebar), dan input/select memakai
+   box-sizing: content-box supaya `width: Nch` benar-benar = N karakter teks
+   (padding & border tidak ikut memakan lebar karakter).
+   Di layar <=640px semua field kembali selebar baris supaya tidak ada scroll
+   horizontal dan tetap 1 kolom. */
+.partner-form .grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 14px;
+}
+.partner-form .form-row { margin-bottom: 0; flex: 0 0 auto; max-width: 100%; }
+.partner-form .form-row > label { white-space: nowrap; }
+.partner-form .form-row > input,
+.partner-form .form-row > select { box-sizing: content-box; }
+@media (max-width: 640px) {
+  .partner-form .form-row { flex: 1 1 100%; }
+  .partner-form .form-row > label { white-space: normal; }
+  .partner-form .form-row > input,
+  .partner-form .form-row > select {
+    width: 100% !important;
+    box-sizing: border-box;
+  }
+}
+
