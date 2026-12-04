@@ -18,6 +18,13 @@
 //
 // Lapisan: file ini page-helper (menyentuh DOM). Data tetap lewat data layer
 // js/partners.js — createPartner() sudah mengisi kode Cxxx otomatis.
+//
+// v11.92 — modal juga memuat Contact person + Alamat 3 baris (semua opsional),
+//          mengikuti kolom baru partners.address2 / address3 / contact_person
+//          (SQL/SQL-v11.92-partner-alamat-contact.sql).
+// v11.92.3 — tambah field "Nama di dokumen" (partners.legal_name) yang dipakai
+//          untuk cetak Invoice & DO; kosong = pakai kolom name.
+//          SQL/SQL-v11.92.3-partner-legal-name.sql
 
 import { createPartner } from './partners.js?v=11.80.1';
 
@@ -48,6 +55,11 @@ function ensureModal() {
           <label for="qaName">Nama pelanggan <span style="color:#dc2626;">*</span></label>
           <input type="text" id="qaName" maxlength="150" required placeholder="Contoh: PT Sumber Makmur">
         </div>
+        <!-- v11.92.3 — nama lengkap untuk Invoice/DO; kosong = pakai Nama di atas -->
+        <div class="form-row">
+          <label for="qaLegal">Nama di dokumen (opsional)</label>
+          <input type="text" id="qaLegal" maxlength="200" placeholder="Opsional, kalau beda dengan Nama">
+        </div>
         <div class="form-row">
           <label for="qaPhone">Telepon</label>
           <input type="text" id="qaPhone" maxlength="30" placeholder="Opsional">
@@ -57,10 +69,22 @@ function ensureModal() {
           <input type="email" id="qaEmail" maxlength="150" placeholder="Opsional">
         </div>
         <div class="form-row">
-          <label for="qaAddress">Alamat</label>
-          <textarea id="qaAddress" rows="2" placeholder="Opsional"
-                    style="width:100%;padding:10px 12px;font-size:14px;border:1px solid #d0d5dd;border-radius:8px;outline:none;font-family:inherit;resize:vertical;"></textarea>
+          <label for="qaContact">Contact person</label>
+          <input type="text" id="qaContact" maxlength="100" placeholder="Opsional, mis. Bp. Andi">
         </div>
+        <div class="form-row">
+          <label for="qaAddress">Alamat baris 1</label>
+          <input type="text" id="qaAddress" placeholder="Opsional, mis. Jl. ...">
+        </div>
+        <div class="form-row">
+          <label for="qaAddress2">Alamat baris 2</label>
+          <input type="text" id="qaAddress2" placeholder="Opsional">
+        </div>
+        <div class="form-row">
+          <label for="qaAddress3">Alamat baris 3</label>
+          <input type="text" id="qaAddress3" placeholder="Opsional, mis. Jakarta Utara">
+        </div>
+        <p class="qa-hint" style="margin:0;">Semua kolom selain Nama boleh dikosongkan.</p>
         <div class="qa-error" id="qaError"></div>
         <div class="qa-actions">
           <button type="button" class="btn btn-secondary" id="qaCancel">Batal</button>
@@ -74,9 +98,13 @@ function ensureModal() {
   els.overlay = wrap;
   els.form    = wrap.querySelector('#qaPartnerForm');
   els.name    = wrap.querySelector('#qaName');
+  els.legal   = wrap.querySelector('#qaLegal');
   els.phone   = wrap.querySelector('#qaPhone');
   els.email   = wrap.querySelector('#qaEmail');
   els.address = wrap.querySelector('#qaAddress');
+  els.address2 = wrap.querySelector('#qaAddress2');
+  els.address3 = wrap.querySelector('#qaAddress3');
+  els.contact = wrap.querySelector('#qaContact');
   els.error   = wrap.querySelector('#qaError');
   els.save    = wrap.querySelector('#qaSave');
   els.cancel  = wrap.querySelector('#qaCancel');
@@ -133,6 +161,16 @@ function explain(err) {
     return 'Kode pelanggan bentrok karena ada penyimpanan bersamaan. Coba simpan sekali lagi.';
   }
   if (code === '23514') return 'Data pelanggan tidak valid (periksa nama/tipe).';
+  // v11.92.3 — kolom nama cetak (legal_name) belum ada di database.
+  if (/legal_name/i.test(msg)) {
+    return 'Kolom Nama di dokumen (legal_name) belum ada. Minta admin menjalankan '
+         + 'SQL/SQL-v11.92.3-partner-legal-name.sql, lalu coba lagi.';
+  }
+  // v11.92 — kolom alamat 2/3 & contact person belum ada di database.
+  if (/address2|address3|contact_person/i.test(msg) || code === 'PGRST204') {
+    return 'Kolom Alamat 2/3 & Contact person belum ada. Minta admin menjalankan '
+         + 'SQL/SQL-v11.92-partner-alamat-contact.sql, lalu coba lagi.';
+  }
   return 'Gagal menyimpan pelanggan: ' + msg;
 }
 
@@ -148,12 +186,20 @@ async function onSubmit(e) {
   setBusy(true);
 
   const payload = { name, type: 'customer', is_active: true };
+  const legal   = els.legal ? els.legal.value.trim() : '';
   const phone   = els.phone.value.trim();
   const email   = els.email.value.trim();
-  const address = els.address.value.trim();
-  if (phone)   payload.phone   = phone;
-  if (email)   payload.email   = email;
-  if (address) payload.address = address;
+  const contact = els.contact.value.trim();
+  const addr1   = els.address.value.trim();
+  const addr2   = els.address2.value.trim();
+  const addr3   = els.address3.value.trim();
+  if (legal)   payload.legal_name     = legal;
+  if (phone)   payload.phone          = phone;
+  if (email)   payload.email          = email;
+  if (contact) payload.contact_person = contact;
+  if (addr1)   payload.address        = addr1;
+  if (addr2)   payload.address2       = addr2;
+  if (addr3)   payload.address3       = addr3;
 
   try {
     const created = await createPartner(payload);

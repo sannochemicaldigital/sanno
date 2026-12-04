@@ -15,7 +15,7 @@ import {
 import { supabase } from './supabase-client.js';
 // v11.90 — form mini "Tambah Pelanggan Baru" (supervisor & admin/superadmin;
 // role sales TIDAK melihatnya karena belum diizinkan menambah partner).
-import { mountQuickAddPartner } from './partner-quick-add.js';
+import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // ============================================================
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
@@ -25,7 +25,15 @@ import { mountQuickAddPartner } from './partner-quick-add.js';
 // css/style.css) judul kolom tetap terbaca. Pola sama dengan daftar invoice
 // di piutang.html.
 // ============================================================
-const BUILD = 'v11.91.0';
+// v11.92 — versi impor partner-quick-add dinaikkan (modal tambah pelanggan
+// kini punya Contact person + alamat 3 baris). Tidak ada perubahan lain.
+// v11.92.1 — form SO kini menampilkan PRATINJAU data pelanggan yang akan
+// tercetak (nama lengkap + 3 baris alamat + Up: contact person + telp);
+// dropdown pelanggan tetap ringkas (kode — nama).
+// v11.92.3 — pratinjau memakai NAMA CETAK (partners.legal_name) dan menyebut
+// nama pendek yang dipakai dropdown kalau keduanya berbeda; modal pelanggan
+// cepat ikut memuat field "Nama di dokumen".
+const BUILD = 'v11.92.3';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -34,6 +42,8 @@ console.log('[sales-order-page] build', BUILD);
 // ============================================================
 const state = {
   partners: [],
+  partnersById: {},         // v11.92 — untuk pratinjau data cetak pelanggan
+  previewPartner: null,     // v11.92 — pelanggan draft lama di luar relasi sales
   items: [],
   itemsById: {},
   itemOptions: [],          // opsi nama (flat) per item: nama asli + alias
@@ -251,6 +261,7 @@ function updatePackHint(tr) {
         await loadMaster();                    // dropdown memuat pelanggan baru
         const sel = document.getElementById('partnerSelect');
         if (sel) sel.value = String(p.id);     // langsung terpilih
+        renderPartnerPreview();                // v11.92 — pratinjau data cetak
       }
     });
 
@@ -295,12 +306,61 @@ async function loadMaster() {
     visiblePartners = parts.filter(p => allowed.has(p.id));
   }
   state.partners = visiblePartners;
+  state.partnersById = Object.fromEntries(visiblePartners.map(p => [String(p.id), p]));
 
   // v11.77 — partner type 'both' (customer & vendor) ikut tampil; diberi tanda
   // supaya user tahu partner itu juga terdaftar sebagai vendor.
   const sel = document.getElementById('partnerSelect');
   sel.innerHTML = '<option value="">— pilih pelanggan —</option>' +
     visiblePartners.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
+
+  // v11.92 — dropdown sengaja memakai label pendek (kode — nama). Data yang
+  // DICETAK (nama lengkap + 3 baris alamat + contact person) ditampilkan di
+  // panel pratinjau di bawah dropdown supaya operator bisa memastikannya
+  // sebelum menyimpan SO.
+  if (!sel.dataset.previewBound) {
+    sel.addEventListener('change', renderPartnerPreview);
+    sel.dataset.previewBound = '1';
+  }
+  renderPartnerPreview();
+}
+
+// Pratinjau data pelanggan yang akan tercetak di Invoice & DO.
+// Urutannya sama dengan blok "Ditagihkan Kepada" / "Kepada" pada halaman cetak:
+// nama → alamat baris 1/2/3 → Up: contact person → Telp.
+function renderPartnerPreview() {
+  const box = document.getElementById('partnerPreview');
+  const sel = document.getElementById('partnerSelect');
+  if (!box || !sel) return;
+
+  const p = state.partnersById[String(sel.value)] || state.previewPartner;
+  if (!p || String(p.id ?? sel.value) !== String(sel.value)) {
+    box.innerHTML = ''; box.hidden = true; return;
+  }
+
+  const lines = [p.address, p.address2, p.address3]
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean);
+  const cp    = String(p.contact_person ?? '').trim();
+  const phone = String(p.phone ?? '').trim();
+
+  const rincian = [];
+  const namaCetak = String(p.legal_name ?? '').trim() || String(p.name ?? '').trim();
+  const namaPendek = String(p.name ?? '').trim();
+  lines.forEach(l => rincian.push(esc(l)));
+  if (cp)    rincian.push('Up: ' + esc(cp));
+  if (phone) rincian.push('Telp: ' + esc(phone));
+
+  box.innerHTML =
+    `<div class="partner-preview-title">Data yang tercetak di Invoice / DO</div>
+     <div class="partner-preview-name">${esc(namaCetak)}</div>
+     ${namaCetak !== namaPendek
+        ? `<div class="partner-preview-line" style="color:#6b7280;">(nama di dropdown: ${esc(namaPendek)})</div>`
+        : ''}
+     ${rincian.length
+        ? rincian.map(r => `<div class="partner-preview-line">${r}</div>`).join('')
+        : '<div class="partner-preview-line partner-preview-empty">Alamat &amp; kontak belum diisi — lengkapi di Master Data → Partner.</div>'}`;
+  box.hidden = false;
 }
 
 // Label partner dipakai dropdown pelanggan di form SO.
@@ -691,6 +751,8 @@ function resetForm() {
   document.getElementById('formTitle').textContent = 'Sales Order Baru';
   document.getElementById('saveBtn').textContent = 'Simpan Draft';
   document.getElementById('cancelBtn').style.display = 'none';
+  state.previewPartner = null;               // v11.92 — buang pratinjau draft lama
+  renderPartnerPreview();   // v11.92 — sembunyikan pratinjau pelanggan
   addLine();
 }
 
@@ -859,6 +921,12 @@ async function onEdit(soId) {
     }
     f.description.value = so.description || '';
     f.payment_terms_days.value = String(so.payment_terms_days ?? 30);
+
+    // v11.92 — pratinjau data cetak (nama lengkap + 3 baris alamat + kontak).
+    // so.partners ikut terbawa dari getSO() sehingga draft lama yang pelanggannya
+    // sudah di luar relasi sales tetap bisa ditampilkan.
+    state.previewPartner = so.partners || null;
+    renderPartnerPreview();
 
     document.getElementById('soLines').innerHTML = '';
     state.lineCount = 0;

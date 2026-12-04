@@ -245,6 +245,34 @@ const PARTNER_TYPE_LABEL = {
   both: 'Customer & Vendor',
   third_party: 'Pihak Ketiga'
 };
+
+// v11.92 — alamat 3 baris + contact person, semuanya opsional.
+// Baris yang kosong dilewati; kalau ketiganya kosong tampil "—".
+function partnerAddressHtml(p) {
+  const lines = [p.address, p.address2, p.address3]
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean);
+  const alamat = lines.length ? lines.map(esc).join('<br>') : '—';
+  const kontak = String(p.contact_person ?? '').trim();
+  return alamat + (kontak
+    ? `<div style="font-size:12px;color:#6b7280;margin-top:2px;">CP: ${esc(kontak)}</div>`
+    : '');
+}
+
+// v11.92.3 — nama cetak: `legal_name` (nama lengkap untuk Invoice & DO).
+// Kalau kosong, dokumen memakai `name`, jadi partner lama tetap aman.
+function partnerPrintName(p) {
+  return String(p.legal_name ?? '').trim() || String(p.name ?? '');
+}
+
+// Nama di Daftar Partner: tampilkan nama pendek + baris kecil nama cetak
+// HANYA kalau berbeda (supaya kelihatan mana yang akan muncul di dokumen).
+function partnerNameHtml(p) {
+  const cetak = partnerPrintName(p);
+  if (cetak === String(p.name ?? '').trim()) return esc(p.name);
+  return `${esc(p.name)}<div style="font-size:12px;color:#6b7280;margin-top:2px;">Cetak: ${esc(cetak)}</div>`;
+}
+
 async function renderPartners() {
   const tb = document.getElementById('tbody-partners');
   try {
@@ -252,17 +280,18 @@ async function renderPartners() {
     tb.innerHTML = rows.map(p => `
       <tr data-partner-id="${p.id}">
         <td data-label="Kode">${esc(p.code || '—')}</td>
-        <td data-label="Nama">${esc(p.name)}</td>
+        <td data-label="Nama">${partnerNameHtml(p)}</td>
         <td data-label="Tipe">${esc(PARTNER_TYPE_LABEL[p.type] || p.type)}</td>
         <td data-label="Telepon">${esc(p.phone || '—')}</td>
         <td data-label="Email">${esc(p.email || '—')}</td>
+        <td data-label="Alamat / Kontak">${partnerAddressHtml(p)}</td>
         <td data-label="Aksi">
           ${canEdit()
             ? `<button class="btn btn-sm btn-edit-partner" data-id="${p.id}">Edit</button>`
             : `<span style="color:#9ca3af;">—</span>`}
         </td>
       </tr>
-    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Belum ada partner</td></tr>`;
+    `).join('') || `<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Belum ada partner</td></tr>`;
 
     tb.querySelectorAll('.btn-edit-partner').forEach(btn => {
       btn.addEventListener('click', () => startEditPartner(Number(btn.dataset.id)));
@@ -284,6 +313,14 @@ async function startEditPartner(id) {
     f.type.value = p.type || '';
     f.phone.value = p.phone || '';
     f.email.value = p.email || '';
+    // v11.92 — alamat 3 baris + contact person (opsional).
+    // v11.92.3 — nama cetak (legal_name) untuk Invoice & DO.
+    // Dijaga dengan if() supaya tetap aman kalau HTML lama masih ter-cache.
+    if (f.legal_name)     f.legal_name.value     = p.legal_name || '';
+    if (f.address)        f.address.value        = p.address || '';
+    if (f.address2)       f.address2.value       = p.address2 || '';
+    if (f.address3)       f.address3.value       = p.address3 || '';
+    if (f.contact_person) f.contact_person.value = p.contact_person || '';
 
     state.editingPartnerId = id;
     document.getElementById('partnerSubmitBtn').textContent = 'Simpan Perubahan';
@@ -330,6 +367,16 @@ async function onSubmitPartner(e) {
       email: f.email.value.trim() || null
     };
 
+    // v11.92 — alamat 3 baris + contact person (opsional, boleh kosong).
+    // v11.92.3 — nama cetak (legal_name); kosong = dokumen pakai `name`.
+    // Dikirim hanya kalau field-nya ada, supaya tidak error saat HTML lama
+    // masih ter-cache.
+    if (f.legal_name)     payload.legal_name     = f.legal_name.value.trim()     || null;
+    if (f.address)        payload.address        = f.address.value.trim()        || null;
+    if (f.address2)       payload.address2       = f.address2.value.trim()       || null;
+    if (f.address3)       payload.address3       = f.address3.value.trim()       || null;
+    if (f.contact_person) payload.contact_person = f.contact_person.value.trim() || null;
+
     // v11.80 — kode WAJIB ada dan tidak boleh sama dengan partner lain.
     // Kalau kotak kode dikosongkan manual, diisi ulang otomatis (bukan NULL).
     if (!payload.code) {
@@ -358,9 +405,15 @@ async function onSubmitPartner(e) {
     await prefillPartnerCode(true);   // v11.80.1 — siapkan kode untuk partner berikutnya
   } catch (err) {
     const dup = err.code === '23505' || /duplicate|sudah ada|sudah dipakai/i.test(err.message || '');
-    toast(dup
-      ? `Gagal simpan partner: kode "${f.code.value.trim()}" sudah dipakai`
-      : 'Gagal simpan partner: ' + (err.message || err), true);
+    const kolomLegal = /legal_name/i.test(err.message || '');
+    const kolomBaru = /address2|address3|contact_person/i.test(err.message || '');
+    toast(kolomLegal
+      ? 'Kolom Nama di dokumen (legal_name) belum ada. Jalankan SQL/SQL-v11.92.3-partner-legal-name.sql lebih dulu.'
+      : kolomBaru
+      ? 'Kolom Alamat 2/3 & Contact person belum ada. Jalankan SQL/SQL-v11.92-partner-alamat-contact.sql lebih dulu.'
+      : dup
+        ? `Gagal simpan partner: kode "${f.code.value.trim()}" sudah dipakai`
+        : 'Gagal simpan partner: ' + (err.message || err), true);
   } finally {
     btn.disabled = false;
   }

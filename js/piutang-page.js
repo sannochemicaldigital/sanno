@@ -5,18 +5,19 @@ import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
 import { agingPiutang } from './reports.js';
 // v11.90 — form mini "Tambah Pelanggan Baru" (finance & supervisor).
-import { mountQuickAddPartner } from './partner-quick-add.js';
+import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.90';
+const BUILD = 'v11.92.3';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
   ' · Simpan: add_sales_receipt_detail (memo: partner + no invoice)' +
   ' · Hapus: delete_sales_receipt' +
   ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail' +
-  ' · Detail invoice: kolom Jurnal pada riwayat pembayaran');
+  ' · Detail invoice: kolom Jurnal pada riwayat pembayaran' +
+  ' · v11.92.3: modal pelanggan baru punya "Nama di dokumen" (legal_name)');
 
 // ============================================================
 // UTIL

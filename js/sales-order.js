@@ -42,7 +42,7 @@ export async function getSO(soId) {
     .from('sales_orders')
     .select(`
       *,
-      partners!inner(code, name, phone, email, address)
+      partners!inner(*)
     `)
     .eq('id', soId).single();
   if (hErr) throw hErr;
