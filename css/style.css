@@ -225,6 +225,40 @@ tbody tr:hover { background: #f9fafb; }
   td > input, td > select { flex: 1; min-width: 0; }
 }
 
+/* v11.92 — form Partner di Master: kolom "repeat(auto-fit, minmax(140px,1fr))"
+   menghasilkan 2 kolom sempit di HP (360px) sehingga label Alamat 1/2/3
+   terpotong. Paksa satu kolom, sama seperti perbaikan form Sales Order. */
+@media (max-width: 640px) {
+  #form-partner .grid { grid-template-columns: 1fr !important; }
+}
+
+/* v11.92 — pratinjau data pelanggan yang akan tercetak di Invoice & DO
+   (form Sales Order). Dropdown tetap pendek; kelengkapan data dilihat di sini. */
+.partner-preview {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid #e5e7eb;
+  border-left: 3px solid #2563eb;
+  border-radius: 4px;
+  background: #f8fafc;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #374151;
+}
+.partner-preview-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #6b7280;
+  margin-bottom: 2px;
+}
+.partner-preview-name { font-weight: 700; color: #111827; }
+.partner-preview-line { color: #4b5563; }
+.partner-preview-empty { color: #b45309; font-style: italic; }
+
+@media print { .partner-preview { display: none !important; } }
+
 /* ==== Form Jurnal ==== */
 .journal-lines {
   display: flex; flex-direction: column; gap: 8px;
