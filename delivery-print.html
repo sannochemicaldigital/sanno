@@ -149,17 +149,25 @@
       vertical-align: top;
     }
     .items-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .items-table td.sku { font-family: 'Courier New', monospace; font-size: 11px; }
+    .items-table td.qty { font-weight: 700; font-size: 13px; }
     .items-table tbody tr:last-child td { border-bottom: 1px solid #d1d5db; }
-    .items-table tfoot td {
-      padding: 8px 10px;
-      font-weight: 600;
+    .item-memo {
+      font-size: 10px;
+      color: #6b7280;
+      font-style: italic;
+      margin-top: 2px;
     }
-    .items-table tfoot td.label { text-align: right; color: #374151; }
-    .items-table tfoot td.value { text-align: right; font-variant-numeric: tabular-nums; }
-    .items-table tfoot tr.grand td {
-      background: #eff6ff;
-      font-size: 14px;
-      color: #1e40af;
+    /* Catatan dokumen (harga tidak dicantumkan) */
+    .doc-note {
+      margin-top: 14px;
+      padding: 8px 12px;
+      background: #f9fafb;
+      border: 1px dashed #d1d5db;
+      border-radius: 6px;
+      font-size: 10.5px;
+      color: #4b5563;
+      line-height: 1.5;
     }
 
     /* Tanda tangan */
@@ -182,6 +190,16 @@
       padding-top: 6px;
       font-size: 11px;
       color: #374151;
+    }
+    .sig-sub {
+      font-size: 9.5px;
+      color: #6b7280;
+      margin-top: 2px;
+    }
+    .sig-received {
+      margin-top: 10px;
+      font-size: 10px;
+      color: #4b5563;
     }
 
     /* Catatan footer */
@@ -251,11 +269,9 @@
       '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
     }[c]));
 
-    function fmtMoney(n) {
-      return 'Rp ' + Number(n || 0).toLocaleString('id-ID', {
-        minimumFractionDigits: 0, maximumFractionDigits: 2
-      });
-    }
+    // Alamat lengkap: pertahankan baris baru (multi-line) dari field partners.address
+    const escLines = s => esc(s).replace(/\r?\n/g, '<br>');
+
     function fmtQty(n) {
       return Number(n || 0).toLocaleString('id-ID', {
         minimumFractionDigits: 0, maximumFractionDigits: 4
@@ -264,8 +280,18 @@
     function fmtDate(d) {
       if (!d) return '—';
       const dt = new Date(d);
+      if (isNaN(dt.getTime())) return '—';
       return dt.toLocaleDateString('id-ID', {
         day: '2-digit', month: 'long', year: 'numeric'
+      });
+    }
+    // Tanggal pengiriman: tampilkan nama hari supaya jelas dikirim hari apa
+    function fmtDateDay(d) {
+      if (!d) return '—';
+      const dt = new Date(d);
+      if (isNaN(dt.getTime())) return '—';
+      return dt.toLocaleDateString('id-ID', {
+        weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
       });
     }
 
@@ -285,13 +311,14 @@
         if (!doId) throw new Error('Parameter ?id= tidak ada di URL');
 
         // 2. Fetch DO + SO + partner
+        //    CATATAN: harga (unit_price/subtotal/total/ppn/grand_total) TIDAK diambil
+        //    karena Delivery Order tidak boleh menampilkan nilai uang sama sekali.
         const { data: doData, error: doErr } = await supabase
           .from('delivery_orders')
           .select(`
-            *,
+            id, do_no, do_date, status, notes, so_id,
             sales_orders!inner(
-              id, so_no, so_date, partner_id, total_amount, ppn_amount, grand_total,
-              description,
+              id, so_no, so_date, partner_id, description,
               partners!inner(code, name, phone, email, address)
             )
           `)
@@ -299,10 +326,10 @@
           .single();
         if (doErr) throw doErr;
 
-        // 3. Fetch lines — v7.F4a: tambah display_name
+        // 3. Fetch lines — hanya barang + qty (tanpa harga)
         const { data: lines, error: lErr } = await supabase
           .from('sales_order_lines')
-          .select('id, item_id, qty, unit_price, subtotal, memo, display_name, display_name_source, items!inner(sku, name, unit)')
+          .select('id, item_id, qty, memo, display_name, display_name_source, items!inner(sku, name, unit)')
           .eq('so_id', doData.sales_orders.id)
           .order('id');
         if (lErr) throw lErr;
@@ -313,23 +340,22 @@
         // 5. Render
         const so = doData.sales_orders;
         const partner = so.partners;
-        const totalAmount = Number(so.total_amount);
-        const ppnAmount = Number(so.ppn_amount);
-        const grandTotal = Number(so.grand_total);
 
         let itemsHtml = '';
         lines.forEach((l, i) => {
           // v7.F4a — pakai display_name (fallback ke items.name)
           const displayLabel = l.display_name || l.items.name;
+          const memo = String(l.memo || '').trim();
           itemsHtml += `
             <tr>
               <td style="text-align:center;">${i + 1}</td>
-              <td>${esc(l.items.sku)}</td>
-              <td>${esc(displayLabel)}</td>
-              <td class="num">${fmtQty(l.qty)}</td>
+              <td class="sku">${esc(l.items.sku)}</td>
+              <td>
+                ${esc(displayLabel)}
+                ${memo ? `<div class="item-memo">${esc(memo)}</div>` : ''}
+              </td>
+              <td class="num qty">${fmtQty(l.qty)}</td>
               <td>${esc(l.items.unit)}</td>
-              <td class="num">${fmtMoney(l.unit_price)}</td>
-              <td class="num">${fmtMoney(l.subtotal)}</td>
             </tr>`;
         });
 
@@ -339,7 +365,7 @@
               ${company.logo_url ? `<img src="${esc(company.logo_url)}" alt="Logo" class="company-logo">` : ''}
               <div class="company-name">${esc(company.name || 'Perusahaan')}</div>
               <div class="company-info">
-                ${company.address ? esc(company.address) + '<br>' : ''}
+                ${company.address ? escLines(company.address) + '<br>' : ''}
                 ${company.phone ? 'Telp: ' + esc(company.phone) : ''}
                 ${company.phone && company.email ? ' · ' : ''}
                 ${company.email ? 'Email: ' + esc(company.email) : ''}
@@ -350,7 +376,7 @@
             <div class="company-right">
               <div class="doc-title">DELIVERY ORDER</div>
               <div class="doc-number">No: <b>${esc(doData.do_no)}</b></div>
-              <div class="doc-date">Tanggal: ${fmtDate(doData.do_date)}</div>
+              <div class="doc-date">Tanggal Kirim: <b>${fmtDate(doData.do_date)}</b></div>
             </div>
           </div>
 
@@ -359,17 +385,22 @@
               <div class="info-block-title">Kepada</div>
               <div class="info-block-name">${esc(partner.name)}</div>
               <div class="info-block-detail">
-                ${partner.address ? esc(partner.address) + '<br>' : ''}
-                ${partner.phone ? 'Telp: ' + esc(partner.phone) : ''}
-                ${partner.email ? '<br>Email: ' + esc(partner.email) : ''}
+                ${partner.address
+                  ? escLines(partner.address) + '<br>'
+                  : '<span style="color:#9ca3af;">(alamat belum diisi)</span><br>'}
+                ${partner.phone ? 'Telp: ' + esc(partner.phone) + '<br>' : ''}
+                ${partner.email ? 'Email: ' + esc(partner.email) : ''}
               </div>
             </div>
             <div class="info-block">
-              <div class="info-block-title">Referensi</div>
+              <div class="info-block-title">Detail Pengiriman</div>
               <div class="info-block-detail">
-                No. SO: <b>${esc(so.so_no)}</b><br>
-                Tanggal SO: ${fmtDate(so.so_date)}<br>
-                ${so.description ? 'Catatan: ' + esc(so.description) : ''}
+                <b>Tanggal Kirim: ${fmtDateDay(doData.do_date)}</b><br>
+                No. DO: ${esc(doData.do_no)}<br>
+                No. SO: ${esc(so.so_no)}<br>
+                Tanggal SO: ${fmtDate(so.so_date)}
+                ${so.description ? '<br>Catatan SO: ' + esc(so.description) : ''}
+                ${doData.notes ? '<br>Catatan DO: ' + esc(doData.notes) : ''}
               </div>
             </div>
           </div>
@@ -377,43 +408,39 @@
           <table class="items-table">
             <thead>
               <tr>
-                <th style="width:30px;text-align:center;">No</th>
-                <th style="width:90px;">SKU</th>
+                <th style="width:34px;text-align:center;">No</th>
+                <th style="width:110px;">SKU</th>
                 <th>Nama Barang</th>
-                <th class="num" style="width:70px;">Qty</th>
-                <th style="width:50px;">Satuan</th>
-                <th class="num" style="width:100px;">Harga</th>
-                <th class="num" style="width:110px;">Subtotal</th>
+                <th class="num" style="width:90px;">Qty</th>
+                <th style="width:70px;">Satuan</th>
               </tr>
             </thead>
             <tbody>
-              ${itemsHtml || '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Tidak ada item</td></tr>'}
+              ${itemsHtml || '<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Tidak ada item</td></tr>'}
             </tbody>
-            <tfoot>
-              <tr>
-                <td colspan="6" class="label">Total</td>
-                <td class="value">${fmtMoney(totalAmount)}</td>
-              </tr>
-              ${ppnAmount > 0 ? `
-              <tr>
-                <td colspan="6" class="label">PPN</td>
-                <td class="value">${fmtMoney(ppnAmount)}</td>
-              </tr>` : ''}
-              <tr class="grand">
-                <td colspan="6" class="label">GRAND TOTAL</td>
-                <td class="value">${fmtMoney(grandTotal)}</td>
-              </tr>
-            </tfoot>
           </table>
+
+          <div class="doc-note">
+            Dokumen ini hanya memuat daftar barang dan jumlah yang dikirim.
+            Harga, PPN, dan nilai transaksi <b>tidak dicantumkan</b> pada Delivery Order —
+            rincian lengkap harga ada pada <b>Invoice</b>.
+          </div>
 
           <div class="signatures">
             <div class="sig-box">
               <div class="sig-label">Pengirim</div>
-              <div class="sig-line">( _________________________ )</div>
+              <div class="sig-line">
+                ( _________________________ )
+                <div class="sig-sub">Nama &amp; Tanda Tangan</div>
+              </div>
             </div>
             <div class="sig-box">
               <div class="sig-label">Penerima</div>
-              <div class="sig-line">( _________________________ )</div>
+              <div class="sig-line">
+                ( _________________________ )
+                <div class="sig-sub">Nama &amp; Tanda Tangan</div>
+              </div>
+              <div class="sig-received">Diterima tanggal: ____ / ____ / __________</div>
             </div>
           </div>
 

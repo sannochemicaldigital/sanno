@@ -284,9 +284,19 @@
           .single();
         if (soErr) throw soErr;
 
-        // v7.F3 — fix: 'posted' → 'approved'
-        if (so.status !== 'approved') {
-          throw new Error(`SO belum approved (status: ${so.status}). Invoice hanya bisa dibuat untuk SO approved.`);
+        // v11.85 — FIX: setelah DO di-mark delivered, mark_do_delivered() mengubah
+        // sales_orders.status menjadi 'posted' (SQL-16e), sehingga gate lama
+        // (hanya 'approved') membuat invoice SELALU gagal dicetak.
+        // Invoice boleh dicetak untuk SO yang sudah lewat approval:
+        //   approved  = sudah di-approve, barang belum dikirim
+        //   delivered = status lama (legacy)
+        //   posted    = sudah delivered + jurnal penjualan terbentuk
+        const INVOICE_ALLOWED_STATUS = ['approved', 'delivered', 'posted'];
+        if (!INVOICE_ALLOWED_STATUS.includes(so.status)) {
+          throw new Error(
+            `Invoice belum bisa dicetak (status SO: ${so.status}). ` +
+            `Invoice hanya untuk SO yang sudah approved / delivered / posted.`
+          );
         }
         currentSO = so;
 
@@ -341,7 +351,7 @@
             <div style="font-size:16px;font-weight:600;margin-bottom:8px;">Gagal memuat Invoice</div>
             <div>${esc(err.message || err)}</div>
             <div style="margin-top:16px;font-size:12px;color:#9ca3af;">
-              Pastikan URL memiliki <code>?id=</code> SO yang valid (status approved).
+              Pastikan URL memiliki <code>?id=</code> SO yang valid (status approved / delivered / posted).
             </div>
           </div>`;
       }
