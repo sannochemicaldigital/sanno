@@ -29,6 +29,10 @@
             <select name="partner_id" id="partnerSelect" required>
               <option value="">— pilih pelanggan —</option>
             </select>
+            <!-- v11.90 — tambah pelanggan tanpa membuka Master
+                 (admin/superadmin/finance/supervisor; js/partner-quick-add.js) -->
+            <button type="button" class="btn btn-secondary" id="addPartnerBtn"
+                    style="display:none;margin-top:6px;padding:6px 10px;font-size:12px;">+ Pelanggan Baru</button>
           </div>
           <div class="form-row">
             <label>Jatuh Tempo</label>
@@ -233,6 +237,6 @@
     .so-line-table .line-pack-hint b { color: #374151; }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.89.0"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.90.0"></script>
 </body>
 </html>

@@ -85,6 +85,10 @@
           <input type="date" id="fFrom" class="input" title="Dari tanggal (dev date)">
           <input type="date" id="fTo" class="input" title="Sampai tanggal (dev date)">
           <button type="button" class="btn btn-secondary" id="fResetBtn" style="padding:8px 14px;font-size:13px;">Reset</button>
+          <!-- v11.90 — finance boleh menambah pelanggan baru (js/partner-quick-add.js).
+               Disembunyikan otomatis untuk role yang tidak berhak. -->
+          <button type="button" class="btn btn-secondary" id="addPartnerBtn"
+                  style="display:none;padding:8px 14px;font-size:13px;">+ Pelanggan Baru</button>
         </div>
 
         <div class="table-wrap">
@@ -335,6 +339,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/piutang-page.js?v=11.66"></script>
+  <script type="module" src="./js/piutang-page.js?v=11.90.0"></script>
 </body>
 </html>
