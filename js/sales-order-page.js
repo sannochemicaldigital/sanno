@@ -13,12 +13,15 @@ import {
   listItemsForSODropdown   // daftar alias (nama dagang terdaftar) per item
 } from './sales-order.js';
 import { supabase } from './supabase-client.js';
+// v11.90 — form mini "Tambah Pelanggan Baru" (supervisor & admin/superadmin;
+// role sales TIDAK melihatnya karena belum diizinkan menambah partner).
+import { mountQuickAddPartner } from './partner-quick-add.js';
 
 // ============================================================
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.89.0';
+const BUILD = 'v11.90.0';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -233,6 +236,20 @@ function updatePackHint(tr) {
     const ppnStr = await getSetting('ppn_rate');
     state.ppnRate = Number(ppnStr) || 11;
     await loadMaster();
+
+    // v11.90 — supervisor (serta admin/superadmin) boleh menambah pelanggan
+    // baru langsung dari form SO. Master tetap hanya admin/superadmin.
+    mountQuickAddPartner({
+      button: document.getElementById('addPartnerBtn'),
+      role: state.role,
+      onToast: (msg) => toast(msg),
+      onCreated: async (p) => {
+        await loadMaster();                    // dropdown memuat pelanggan baru
+        const sel = document.getElementById('partnerSelect');
+        if (sel) sel.value = String(p.id);     // langsung terpilih
+      }
+    });
+
     document.querySelector('[name=so_date]').value = new Date().toISOString().slice(0, 10);
     document.getElementById('addLineBtn').addEventListener('click', () => addLine());
     document.getElementById('cancelBtn').addEventListener('click', resetForm);

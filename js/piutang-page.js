@@ -4,13 +4,17 @@ import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
 import { agingPiutang } from './reports.js';
+// v11.90 — form mini "Tambah Pelanggan Baru" (finance & supervisor).
+import { mountQuickAddPartner } from './partner-quick-add.js';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.66';
+const BUILD = 'v11.90';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
-  ' — Simpan: add_sales_receipt_detail (memo: partner + no invoice) · Hapus: delete_sales_receipt' +
+  ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
+  ' · Simpan: add_sales_receipt_detail (memo: partner + no invoice)' +
+  ' · Hapus: delete_sales_receipt' +
   ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail' +
   ' · Detail invoice: kolom Jurnal pada riwayat pembayaran');
 
@@ -154,23 +158,35 @@ async function activateTab(tabName) {
 // FILTER OPTIONS
 // ============================================================
 async function loadFilterOptions() {
-  const { data: partners } = await supabase
-    .from('partners').select('id, name').order('name');
-  const selP = document.getElementById('fPartner');
-  (partners || []).forEach(p => {
-    const opt = document.createElement('option');
-    opt.value = p.id; opt.textContent = p.name;
-    selP.appendChild(opt);
-  });
+  await fillPartnerFilter();
 
   const { data: reps } = await supabase
     .from('sales_reps').select('id, code, name').order('code');
   const selS = document.getElementById('fSales');
+  const prevSales = selS.value;
+  selS.innerHTML = '<option value="">Semua sales</option>';
   (reps || []).forEach(r => {
     const opt = document.createElement('option');
     opt.value = r.id; opt.textContent = r.code;
     selS.appendChild(opt);
   });
+  if (prevSales) selS.value = prevSales;
+}
+
+// v11.90 — daftar pelanggan untuk filter. Dipisah supaya bisa dimuat ulang
+// setelah pelanggan baru ditambahkan (tanpa menduplikasi opsi).
+async function fillPartnerFilter() {
+  const { data: partners } = await supabase
+    .from('partners').select('id, name').order('name');
+  const selP = document.getElementById('fPartner');
+  const prev = selP.value;
+  selP.innerHTML = '<option value="">Semua partner</option>';
+  (partners || []).forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.id; opt.textContent = p.name;
+    selP.appendChild(opt);
+  });
+  if (prev) selP.value = prev;
 }
 
 // ============================================================
@@ -1308,6 +1324,17 @@ function bindFilters() {
 
   await loadFilterOptions();
   await loadBankAccounts();
+
+  // v11.90 — finance (serta admin/superadmin) boleh menambah pelanggan baru
+  // langsung dari halaman ini. Master tetap hanya untuk admin/superadmin.
+  mountQuickAddPartner({
+    button: document.getElementById('addPartnerBtn'),
+    role,
+    onToast: (msg) => toast(msg),
+    onCreated: async () => {
+      await fillPartnerFilter();   // pelanggan baru langsung muncul di filter
+    }
+  });
 
   if (state.activeTab === 'invoice') await loadInvoices();
   else if (state.activeTab === 'aging') await loadAging();
