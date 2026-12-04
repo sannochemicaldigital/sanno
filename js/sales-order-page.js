@@ -20,8 +20,12 @@ import { mountQuickAddPartner } from './partner-quick-add.js';
 // ============================================================
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
+// v11.91 — tiap <td> tabel baris item diberi data-label supaya di HP
+// (<=640px, tabel berubah jadi kartu dan <thead> disembunyikan oleh
+// css/style.css) judul kolom tetap terbaca. Pola sama dengan daftar invoice
+// di piutang.html.
 // ============================================================
-const BUILD = 'v11.90.0';
+const BUILD = 'v11.91.0';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -320,7 +324,7 @@ function addLine() {
   tr.className = 'so-line-row';
   tr.dataset.lineId = state.lineCount;
   tr.innerHTML = `
-    <td>
+    <td data-label="Item">
       <select class="line-item" required>
         <option value="">— pilih item —</option>
         ${state.itemOptions.map(o =>
@@ -333,37 +337,37 @@ function addLine() {
       </select>
       <div class="line-display-preview">Cetak: —</div>
     </td>
-    <td>
+    <td data-label="Satuan">
       <select class="line-unit" title="Satuan jual baris ini (kg/liter atau kemasan)">
         <option value="base">—</option>
       </select>
       <div class="line-pack-hint is-empty">—</div>
     </td>
-    <td class="num">
+    <td class="num" data-label="Qty">
       <input type="number" class="line-qty" placeholder="0" min="0.0001" step="0.0001" required
              style="text-align:right;">
     </td>
-    <td class="num">
+    <td class="num" data-label="Harga PL">
       <input type="text" class="pl-readonly" placeholder="—" readonly tabindex="-1">
     </td>
-    <td class="num">
+    <td class="num" data-label="Harga Diajukan">
       <input type="number" class="line-price" placeholder="0" min="0" step="0.01" required
              style="text-align:right;">
     </td>
-    <td class="num">
+    <td class="num" data-label="Diskon %">
       <input type="number" class="line-disc" placeholder="0" min="0" max="100" step="0.01"
              value="0" style="text-align:right;">
     </td>
-    <td class="num">
+    <td class="num" data-label="Harga Efektif">
       <input type="text" class="line-eff" placeholder="0" readonly tabindex="-1">
     </td>
-    <td class="line-status">
+    <td class="line-status" data-label="Status">
       <span class="so-badge ok" style="display:none;">—</span>
     </td>
-    <td>
+    <td data-label="Alasan Override">
       <input type="text" class="line-override-reason" placeholder="—" maxlength="200" disabled>
     </td>
-    <td>
+    <td data-label="Hapus">
       <button type="button" class="line-remove" title="Hapus">×</button>
     </td>
   `;
