@@ -1,8 +1,8 @@
 // js/sales-partners.js
 // ============================================================
 // DATA LAYER — relasi SALES ↔ PELANGGAN (tabel sales_partners)
-// Dipakai sales-order-page.js (panel "Kelola Pelanggan") dan bisa
-// dipakai settings-page.js. Tidak menyentuh DOM.
+// Dipakai sales-order-page.js (membatasi dropdown pelanggan milik role
+// sales) dan settings-page.js (tab "Sales ↔ Pelanggan"). Tidak menyentuh DOM.
 //
 // Catatan aturan akses (v11.78):
 //   - Semua role boleh MEMBACA daftar sales & relasi.

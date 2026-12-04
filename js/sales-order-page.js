@@ -2,14 +2,15 @@
 import { requireAuth, logout, getCurrentRole, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listPartners, createPartner, suggestPartnerCode, isPartnerCodeUsed } from './partners.js?v=11.80.1';
+import { listPartners } from './partners.js?v=11.80.1';
 import { listItems } from './items.js';
-import {
-  listSalesUsers, listSalesPartnerLinks, addSalesPartnerLink, deleteSalesPartnerLink
-} from './sales-partners.js';   // v11.78 — panel Kelola Pelanggan (supervisor+)
+// v11.88 — panel "Kelola Pelanggan & Relasi Sales" sudah pindah ke
+// Pengaturan → tab "Sales ↔ Pelanggan"; di halaman ini hanya dipakai untuk
+// MEMBACA relasi (membatasi dropdown pelanggan milik role sales).
+import { listSalesPartnerLinks } from './sales-partners.js';
 import {
   createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem,
-  listItemsForSODropdown   // v7.F1
+  listItemsForSODropdown   // daftar alias (nama dagang terdaftar) per item
 } from './sales-order.js';
 import { supabase } from './supabase-client.js';
 
@@ -17,7 +18,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.86.0';
+const BUILD = 'v11.88.0';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -28,17 +29,12 @@ const state = {
   partners: [],
   items: [],
   itemsById: {},
-  itemOptions: [],          // v7.F1 — opsi nama (flat) dari list_items_for_so_dropdown
+  itemOptions: [],          // opsi nama (flat) per item: nama asli + alias
   lineCount: 0,
   editingId: null,
   ppnRate: 11,
   role: null,
-  perms: { create: false, edit: false, submit: false, cancel: false },
-  // v11.78 — panel Kelola Pelanggan & Relasi Sales
-  canManageCustomers: false,  // supervisor / admin / superadmin
-  canDeleteLink: false,       // admin / superadmin saja
-  salesUsers: [],
-  partnerLinks: []
+  perms: { create: false, edit: false, submit: false, cancel: false }
 };
 
 // ============================================================
@@ -64,38 +60,90 @@ function fmtDate(d) {
 }
 
 // ============================================================
-// v11.86 — NAMA DAGANG (ALIAS) DI BARIS SO
+// v11.88 — NAMA BARANG & SATUAN JUAL DI BARIS SO
 // ============================================================
-// Sumber nama dari RPC list_items_for_so_dropdown():
-//   beli   -> items.nama_beli        (nama di dokumen pembelian)
-//   jual   -> items.nama_jual        (nama dagang di master item)
-//   custom -> item_display_names     (alias terdaftar, dikurasi admin)
-// Sales lebih relevan dengan nama dagang, jadi untuk SKU yang sama opsi
-// jual/custom ditaruh DI ATAS opsi nama beli (urutan RPC: beli, custom, jual).
-const SOURCE_TAG = { jual: '· jual', custom: '· dagang', beli: '' };
-const SOURCE_LABEL = {
-  jual: 'Nama jual',
-  custom: 'Nama dagang (alias)',
-  beli: 'Nama beli'
-};
-const SOURCE_PRIORITY = { jual: 0, custom: 1, beli: 2 };
+// Aturan nama (keputusan pemilik 04-12-2026):
+//   * Default = NAMA ASLI item (items.name apa adanya, mis.
+//     "D 40 (ISU) Drum 160 kg"). SEMUA item aktif muncul di dropdown.
+//   * Alias (item_display_names, dikurasi lewat DO → Edit Nama) tetap bisa
+//     dipilih; kalau dipilih, alias itulah yang tercetak di DO & Invoice.
+//   * TIDAK ada lagi opsi "nama beli" / "nama jual" dan TIDAK ada tag
+//     "· jual" / "· dagang" / "· beli" di dropdown.
+// Kode sumber nama tetap dikirim ke RPC supaya kompatibel dengan data lama:
+//   beli   -> items.name          (nama asli)
+//   custom -> alias terdaftar     (gate izin SQL-v11.86 tetap berlaku)
+const SOURCE_ORIGINAL = 'beli';
 
-function sortItemOptions(opts) {
-  return [...opts]
-    .sort((a, b) => {
-      const skuA = a.sku || '';
-      const skuB = b.sku || '';
-      if (skuA !== skuB) return skuA.localeCompare(skuB);
-      const pa = SOURCE_PRIORITY[a.display_source] ?? 9;
-      const pb = SOURCE_PRIORITY[b.display_source] ?? 9;
-      if (pa !== pb) return pa - pb;
-      return String(a.display_label || '').localeCompare(String(b.display_label || ''));
-    });
+// Opsi dropdown = semua item aktif (nama asli, urut SKU) + alias di bawahnya.
+function buildItemOptions(items, aliasRows) {
+  const base = (items || [])
+    .filter(i => i && i.id != null)
+    .map(i => ({
+      item_id: i.id,
+      sku: i.sku || '',
+      item_name: i.name || '',
+      unit: i.unit || '',
+      display_label: `${i.sku || ''} — ${i.name || ''}`,
+      display_name: i.name || '',
+      display_source: SOURCE_ORIGINAL
+    }));
+
+  const aliases = (aliasRows || [])
+    .filter(r => r.display_source === 'custom' && r.display_name)
+    .map(r => ({
+      item_id: r.item_id,
+      sku: r.sku || '',
+      item_name: r.item_name || '',
+      unit: r.unit || '',
+      display_label: `${r.sku || ''} — ${r.display_name}`,
+      display_name: r.display_name,
+      display_source: 'custom'
+    }));
+
+  return [...base, ...aliases].sort((a, b) => {
+    if (a.sku !== b.sku) return a.sku.localeCompare(b.sku);
+    const pa = a.display_source === 'custom' ? 1 : 0;   // nama asli dulu
+    const pb = b.display_source === 'custom' ? 1 : 0;
+    if (pa !== pb) return pa - pb;
+    return String(a.display_label).localeCompare(String(b.display_label));
+  });
 }
 
 function optionLabel(o) {
-  const tag = SOURCE_TAG[o.display_source] || '';
-  return tag ? `${o.display_label}  ${tag}` : o.display_label;
+  return o.display_label;
+}
+
+// ------------------------------------------------------------
+// KEMASAN — konvensi sama dengan gudang (js/inventory-page.js):
+// unit 'ltr' -> items.packaging_isi_ltr, selain itu packaging_isi_kg.
+// ------------------------------------------------------------
+const LTR_UNITS = new Set(['ltr', 'liter', 'lt']);
+
+function packInfo(item) {
+  if (!item) return { label: 'Drum', isi: 0, baseUnit: '' };
+  const baseUnit = String(item.unit || '').trim();
+  const isLtr = LTR_UNITS.has(baseUnit.toLowerCase());
+  const isi = Number(isLtr ? item.packaging_isi_ltr : item.packaging_isi_kg) || 0;
+  const label = String(item.packaging_nama || '').trim() || 'Drum';
+  return { label, isi: isi > 0 ? isi : 0, baseUnit };
+}
+
+function fmtNum(n, maxFrac = 2) {
+  return Number(n || 0).toLocaleString('id-ID', {
+    minimumFractionDigits: 0, maximumFractionDigits: maxFrac
+  });
+}
+
+// "2 drum + 50 kg" / "2 drum" / "50 kg (belum 1 drum)"
+function fmtPacks(qtyBase, pack) {
+  const q = Number(qtyBase) || 0;
+  if (!pack || !pack.isi || q <= 0) return '';
+  const packLabel = String(pack.label || 'Drum').toLowerCase();
+  const full = Math.floor(q / pack.isi + 1e-9);
+  const rest = q - full * pack.isi;
+  if (Math.abs(rest) < 1e-6) return `${fmtNum(full)} ${packLabel}`;
+  if (full === 0) return `${fmtNum(rest, 4)} ${pack.baseUnit} (belum 1 ${packLabel})`;
+  return `${fmtNum(full)} ${packLabel} + ${fmtNum(rest, 4)} ${pack.baseUnit}`;
 }
 
 // Perlihatkan nama yang benar-benar akan tercetak di DO & Invoice
@@ -112,13 +160,47 @@ function updateDisplayPreview(tr) {
     return;
   }
 
-  const src = opt.dataset.displaySource || 'beli';
+  const src = opt.dataset.displaySource || SOURCE_ORIGINAL;
   const name = opt.dataset.displayName || '';
-  const srcLabel = SOURCE_LABEL[src] || src;
-  el.innerHTML = `Cetak: <b>${esc(name)}</b>` +
-    (src === 'beli' ? '' : `<span class="src">${esc(srcLabel)}</span>`);
-  el.className = 'line-display-preview is-' + src;
-  el.title = `Nama yang tercetak di DO & Invoice: ${name} (${srcLabel})`;
+  el.innerHTML = `Cetak: <b>${esc(name)}</b>`;
+  el.className = 'line-display-preview' + (src === 'custom' ? ' is-alias' : '');
+  el.title = src === 'custom'
+    ? `Nama yang tercetak di DO & Invoice: ${name} (alias terdaftar)`
+    : `Nama yang tercetak di DO & Invoice: ${name} (nama asli item)`;
+}
+
+// Keterangan otomatis di bawah pilihan satuan:
+//   satuan kg/ltr -> jumlah drum; satuan drum -> padanan kg/ltr.
+function updatePackHint(tr) {
+  const el = tr.querySelector('.line-pack-hint');
+  if (!el) return;
+  const itemId = Number(tr.querySelector('.line-item')?.value) || 0;
+  const item = state.itemsById[itemId];
+  const pack = packInfo(item);
+  const unitSel = tr.querySelector('.line-unit');
+  const sellUnit = unitSel ? unitSel.value : 'base';
+  const qty = Number(tr.querySelector('.line-qty')?.value) || 0;
+
+  el.className = 'line-pack-hint';
+  if (!itemId) { el.textContent = '—'; el.className = 'line-pack-hint is-empty'; return; }
+  if (!pack.isi) {
+    el.textContent = 'isi kemasan belum diisi';
+    el.className = 'line-pack-hint is-empty';
+    return;
+  }
+
+  const packLabel = String(pack.label || 'Drum').toLowerCase();
+  if (sellUnit === 'drum') {
+    el.innerHTML = qty > 0
+      ? `= <b>${fmtNum(qty * pack.isi, 4)} ${esc(pack.baseUnit)}</b>`
+      : `1 ${esc(packLabel)} = ${fmtNum(pack.isi, 4)} ${esc(pack.baseUnit)}`;
+    return;
+  }
+
+  const txt = qty > 0
+    ? fmtPacks(qty, pack)
+    : `1 ${packLabel} = ${fmtNum(pack.isi, 4)} ${pack.baseUnit}`;
+  el.innerHTML = `= <b>${esc(txt)}</b>`;
 }
 
 
@@ -140,10 +222,9 @@ function updateDisplayPreview(tr) {
   state.perms.submit = await hasPermission('sales.order.submit');
   state.perms.cancel = await hasPermission('sales.order.cancel');
 
-  // v11.78 — panel Kelola Pelanggan & Relasi Sales.
-  // Supervisor boleh menambah pelanggan + relasi, TIDAK boleh edit/hapus.
-  state.canManageCustomers = ['supervisor', 'admin', 'superadmin'].includes(state.role);
-  state.canDeleteLink = ['admin', 'superadmin'].includes(state.role);
+  // v11.88 — panel Kelola Pelanggan & Relasi Sales DIHAPUS dari halaman ini
+  // (fiturnya ada di Pengaturan → tab "Sales ↔ Pelanggan"). Relasi tetap
+  // dibaca untuk membatasi dropdown pelanggan milik role sales.
 
   if (!state.perms.create) {
     document.getElementById('form-so').style.display = 'none';
@@ -159,7 +240,6 @@ function updateDisplayPreview(tr) {
     addLine();
   }
 
-  await initCustomerPanel();
   await renderSOList();
 })();
 
@@ -174,9 +254,16 @@ async function loadMaster() {
   state.items = its;
   state.itemsById = Object.fromEntries(its.map(i => [i.id, i]));
 
-  // v7.F1 — load opsi nama (flat) untuk dropdown SO
-  // v11.86 — urutkan: per SKU, nama dagang (jual/custom) di atas nama beli
-  state.itemOptions = sortItemOptions(await listItemsForSODropdown(null));
+  // v11.88 — dropdown = NAMA ASLI semua item aktif + alias terdaftar.
+  // RPC list_items_for_so_dropdown() hanya dipakai untuk alias (butuh
+  // item_display_names); baris 'beli'/'jual' dari RPC diabaikan.
+  let aliasRows = [];
+  try {
+    aliasRows = await listItemsForSODropdown(null);
+  } catch (err) {
+    console.warn('[sales-order-page] gagal memuat alias item:', err?.message || err);
+  }
+  state.itemOptions = buildItemOptions(its, aliasRows);
 
   let visiblePartners = parts;
   if (state.role === 'sales') {
@@ -195,187 +282,13 @@ async function loadMaster() {
     visiblePartners.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
 }
 
-// v11.78 — label partner dipakai dropdown SO & panel Kelola Pelanggan.
+// Label partner dipakai dropdown pelanggan di form SO.
 // Partner lama `code`-nya NULL → tampilkan nama saja (tanpa " — " menggantung).
 function partnerLabel(p) {
   const base = esc(p.code ? `${p.code} — ${p.name}` : p.name);
   const tanda = p.type === 'both' ? ' (customer &amp; vendor)' : '';
   return base + tanda;
 }
-
-// ============================================================
-// v11.78 — PANEL KELOLA PELANGGAN & RELASI SALES
-//   supervisor : tambah pelanggan + tambah relasi (tanpa edit/hapus)
-//   admin      : idem + boleh hapus relasi
-//   superadmin : idem admin
-// ============================================================
-async function initCustomerPanel() {
-  const card = document.getElementById('customerPanel');
-  if (!card) return;
-  if (!state.canManageCustomers) { card.style.display = 'none'; return; }
-  card.style.display = 'block';
-  document.getElementById('cpSaveBtn').addEventListener('click', onSaveNewCustomer);
-  document.getElementById('cpLinkBtn').addEventListener('click', onLinkCustomer);
-  await renderCustomerPanel();
-}
-
-async function renderCustomerPanel() {
-  const linksWrap = document.getElementById('cpLinks');
-  if (!linksWrap) return;
-  try {
-    let cust = state.partners;
-    if (!cust.length) cust = await listPartners('customer');
-
-    const [sales, links, allParts] = await Promise.all([
-      listSalesUsers(),
-      listSalesPartnerLinks(),
-      listPartners()
-    ]);
-    state.salesUsers = sales;
-    state.partnerLinks = links;
-
-    document.getElementById('cpSales').innerHTML = '<option value="">— pilih sales —</option>' +
-      sales.map(u => `<option value="${u.id}">${esc(u.full_name || u.email)}</option>`).join('');
-
-    document.getElementById('cpPartner').innerHTML = '<option value="">— pilih pelanggan —</option>' +
-      cust.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
-
-    const partsById = Object.fromEntries(allParts.map(p => [p.id, p]));
-    const salesById = Object.fromEntries(sales.map(u => [u.id, u]));
-
-    let html = '<div style="font-size:13px;font-weight:600;margin-bottom:6px;">Relasi Sales ↔ Pelanggan</div>';
-    if (!sales.length) {
-      html += '<div style="color:#9ca3af;font-size:13px;">Belum ada user ber-role sales. Tambah user di Pengaturan → User.</div>';
-    } else if (!links.length) {
-      html += '<div style="color:#9ca3af;font-size:13px;">Belum ada relasi.</div>';
-    } else {
-      html += '<div class="table-wrap"><table style="width:100%;border-collapse:collapse;font-size:13px;">'
-            + '<thead><tr style="background:#f9fafb;">'
-            + '<th style="padding:8px;text-align:left;">Sales</th>'
-            + '<th style="padding:8px;text-align:left;">Pelanggan</th>'
-            + (state.canDeleteLink ? '<th style="padding:8px;text-align:center;">Aksi</th>' : '')
-            + '</tr></thead><tbody>';
-      html += links.map(r => {
-        const s = salesById[r.sales_id];
-        const p = partsById[r.partner_id];
-        const sLabel = s ? esc(s.full_name || s.email) : `<span style="color:#9ca3af;">(user #${r.sales_id})</span>`;
-        const pLabel = p ? partnerLabel(p) : `<span style="color:#9ca3af;">(partner #${r.partner_id})</span>`;
-        return `<tr style="border-bottom:1px solid #eef0f3;">
-          <td style="padding:8px;">${sLabel}</td>
-          <td style="padding:8px;">${pLabel}</td>
-          ${state.canDeleteLink
-            ? `<td style="padding:8px;text-align:center;">
-                 <button class="btn btn-danger cp-del" style="padding:4px 10px;font-size:12px;" data-del="${r.id}">Hapus</button>
-               </td>`
-            : ''}
-        </tr>`;
-      }).join('');
-      html += '</tbody></table></div>';
-    }
-    linksWrap.innerHTML = html;
-
-    linksWrap.querySelectorAll('.cp-del').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        if (!confirm('Hapus relasi ini?')) return;
-        try {
-          await deleteSalesPartnerLink(Number(btn.dataset.del));
-          toast('Relasi dihapus');
-          await renderCustomerPanel();
-        } catch (err) {
-          toast('Gagal hapus relasi: ' + (err.message || err), true);
-        }
-      });
-    });
-
-    // v11.80 — siapkan kode pelanggan baru berikutnya di kotak "Kode"
-    await prefillNewCustomerCode();
-  } catch (err) {
-    linksWrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">${esc(err.message || err)}</div>`;
-  }
-}
-
-// Tambah pelanggan baru (type dipaksa 'customer'; supervisor tidak boleh
-// mengubah tipe/edit data — itu wewenang admin di Master → Partner).
-// v11.80 — kode pelanggan diisi otomatis berurut (C001, C002, ...) supaya
-// tidak pernah ada pelanggan tanpa kode. Kode masih bisa diubah manual.
-async function onSaveNewCustomer() {
-  const btn = document.getElementById('cpSaveBtn');
-  const name  = document.getElementById('cpName').value.trim();
-  const code  = document.getElementById('cpCode').value.trim();
-  const phone = document.getElementById('cpPhone').value.trim();
-  const email = document.getElementById('cpEmail').value.trim();
-
-  if (!name) { toast('Nama pelanggan wajib diisi', true); return; }
-
-  btn.disabled = true;
-  const oldText = btn.textContent;
-  btn.textContent = 'Menyimpan...';
-  try {
-    // Jaring pengaman: kalau kotak kode dikosongkan, buat nomor baru.
-    let kode = code;
-    if (!kode) {
-      kode = await suggestPartnerCode('customer');   // pelanggan -> awalan C
-      document.getElementById('cpCode').value = kode;
-    }
-    if (await isPartnerCodeUsed(kode)) {
-      toast(`Kode ${kode} sudah dipakai pelanggan lain`, true);
-      return;
-    }
-
-    const created = await createPartner({
-      code: kode,
-      name,
-      type: 'customer',
-      phone: phone || null,
-      email: email || null
-    });
-    document.getElementById('cpName').value = '';
-    document.getElementById('cpCode').value = '';
-    document.getElementById('cpPhone').value = '';
-    document.getElementById('cpEmail').value = '';
-
-    await loadMaster();            // refresh dropdown pelanggan di form SO
-    await renderCustomerPanel();   // refresh dropdown pelanggan di panel relasi
-    const sel = document.getElementById('partnerSelect');
-    if (sel && created && created.id != null) sel.value = String(created.id);
-    toast('Pelanggan baru tersimpan: ' + name + ' (' + (created?.code || kode) + ')');
-  } catch (err) {
-    const dup = err.code === '23505' || /duplicate|sudah ada|sudah dipakai/i.test(err.message || '');
-    toast(dup ? 'Kode pelanggan sudah dipakai' : 'Gagal simpan pelanggan: ' + (err.message || err), true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = oldText;
-  }
-}
-
-// v11.80 — isi kotak "Kode" pelanggan baru dengan nomor berurut berikutnya.
-async function prefillNewCustomerCode() {
-  const input = document.getElementById('cpCode');
-  if (!input) return;
-  try {
-    input.value = await suggestPartnerCode('customer');   // pelanggan baru -> C
-    input.placeholder = 'otomatis';
-  } catch (err) {
-    console.warn('[sales-order-page] gagal membuat kode pelanggan otomatis:', err?.message || err);
-  }
-}
-
-// Tautkan sales ↔ pelanggan (hanya tambah; hapus khusus admin/superadmin).
-async function onLinkCustomer() {
-  const salesId = document.getElementById('cpSales').value;
-  const partnerId = document.getElementById('cpPartner').value;
-  if (!salesId || !partnerId) { toast('Pilih sales dan pelanggan', true); return; }
-  try {
-    await addSalesPartnerLink(salesId, Number(partnerId));
-    toast('Relasi sales ↔ pelanggan ditambahkan');
-    await renderCustomerPanel();
-  } catch (err) {
-    const dup = err.code === '23505' || /duplicate|sudah ada/i.test(err.message || '');
-    toast(dup ? 'Relasi itu sudah ada' : 'Gagal menautkan: ' + (err.message || err), true);
-  }
-}
-
-
 
 // ============================================================
 // BARIS ITEM
@@ -402,6 +315,12 @@ function addLine() {
         ).join('')}
       </select>
       <div class="line-display-preview">Cetak: —</div>
+    </td>
+    <td>
+      <select class="line-unit" title="Satuan jual baris ini (kg/liter atau kemasan)">
+        <option value="base">—</option>
+      </select>
+      <div class="line-pack-hint is-empty">—</div>
     </td>
     <td class="num">
       <input type="number" class="line-qty" placeholder="0" min="0.0001" step="0.0001" required
@@ -434,7 +353,12 @@ function addLine() {
   tbody.appendChild(tr);
 
   tr.querySelector('.line-item').addEventListener('change', onItemChange);
-  tr.querySelector('.line-qty').addEventListener('input', recalcTotals);
+  tr.querySelector('.line-unit').addEventListener('change', () => onUnitChange(tr));
+  tr.querySelector('.line-qty').addEventListener('input', () => {
+    updatePackHint(tr);
+    recalcLine(tr);
+    recalcTotals();
+  });
   tr.querySelector('.line-price').addEventListener('input', () => {
     recalcLine(tr);
     recalcTotals();
@@ -452,21 +376,25 @@ function addLine() {
   recalcTotals();
 }
 
-// Saat item dipilih → ambil harga price list + auto-isi
+// Saat item dipilih → siapkan pilihan satuan, ambil harga price list, auto-isi
 async function onItemChange(e) {
   const tr = e.target.closest('tr');
   const sel = e.target;
   const itemId = Number(sel.value) || 0;
   const opt = sel.options[sel.selectedIndex];
-  const displaySource = opt?.dataset.displaySource || 'beli';
+  const displaySource = opt?.dataset.displaySource || SOURCE_ORIGINAL;
   const displayName = opt?.dataset.displayName || '';
 
-  // v7.F1 — simpan display info di dataset
+  // simpan display info di dataset
   tr.dataset.displaySource = displaySource;
   tr.dataset.displayName = displayName;
 
-  // v11.86 — tampilkan nama yang akan tercetak
+  // tampilkan nama yang akan tercetak
   updateDisplayPreview(tr);
+
+  // v11.88 — pilihan satuan: satuan dasar item + kemasan (kalau ada isinya)
+  fillUnitOptions(tr, 'base');
+  updatePackHint(tr);
 
   if (!itemId) {
     tr.querySelector('.pl-readonly').value = '';
@@ -497,14 +425,18 @@ async function onItemChange(e) {
     tr.dataset.plDiscount = pl.discount_pct;
     tr.dataset.plEffective = pl.effective_price;
 
-    plPriceEl.value = fmt(pl.effective_price);
-    plPriceEl.title = `Harga: ${fmt(pl.price)} · Diskon: ${pl.discount_pct}%`;
+    // Harga PL ditampilkan per SATUAN YANG DIPILIH di baris ini.
+    const plUnit = targetListPricePerUnit(tr);
+    tr.dataset.unitPriceHint = String(plUnit);
+    plPriceEl.value = fmt(plUnit);
+    plPriceEl.title = `Harga: ${fmt(pl.price)} per ${tr.dataset.baseUnit || 'satuan'} · Diskon: ${pl.discount_pct}%`;
 
     if (!priceEl.value || Number(priceEl.value) === 0) {
-      priceEl.value = pl.effective_price;
+      priceEl.value = plUnit;
     }
 
     recalcLine(tr);
+    updatePackHint(tr);
     recalcTotals();
   } catch (err) {
     console.error('getPriceForItem:', err);
@@ -512,18 +444,115 @@ async function onItemChange(e) {
   }
 }
 
-// Hitung harga efektif + badge selisih per baris
+// ------------------------------------------------------------
+// SATUAN JUAL PER BARIS (v11.88)
+//   'base' = satuan dasar item (kg / ltr / pcs) → qty & harga apa adanya
+//   'drum' = kemasan master item (packaging_nama + isi) → qty × isi,
+//            harga per drum = harga per satuan dasar × isi
+// Yang dikirim ke RPC: qty & unit_price dalam satuan DASAR (supaya stok,
+// jurnal, HPP, laporan tidak berubah) + sell_unit/sell_qty/sell_unit_price
+// sebagai snapshot apa yang disepakati dengan pelanggan.
+// ------------------------------------------------------------
+function fillUnitOptions(tr, keep = 'base') {
+  const sel = tr.querySelector('.line-unit');
+  if (!sel) return;
+  const itemId = Number(tr.querySelector('.line-item').value) || 0;
+  const item = state.itemsById[itemId];
+  const pack = packInfo(item);
+  const baseUnit = String(item?.unit || pack.baseUnit || '').trim();
+
+  let html = `<option value="base">${esc(baseUnit || '—')}</option>`;
+  if (pack.isi > 0) {
+    html += `<option value="drum">${esc(pack.label)} ${fmtNum(pack.isi, 4)} ${esc(pack.baseUnit)}</option>`;
+  }
+  sel.innerHTML = html;
+  sel.value = (pack.isi > 0 && keep === 'drum') ? 'drum' : 'base';
+  sel.disabled = !itemId;
+
+  tr.dataset.packIsi = String(pack.isi || 0);
+  tr.dataset.packLabel = pack.label || '';
+  tr.dataset.baseUnit = baseUnit;
+  tr.dataset.unitFactor = sel.value === 'drum' ? String(pack.isi) : '1';
+}
+
+// Faktor satuan baris → satuan dasar.
+function unitFactor(tr) {
+  const sellUnit = tr.querySelector('.line-unit')?.value === 'drum' ? 'drum' : 'base';
+  if (sellUnit !== 'drum') return 1;
+  const isi = Number(tr.dataset.packIsi) || 0;
+  return isi > 0 ? isi : 1;
+}
+
+// Harga price list per satuan baris (PL master selalu per satuan dasar).
+function targetListPricePerUnit(tr) {
+  const factor = unitFactor(tr);
+  const plEff = tr.dataset.hasPrice === 'true' ? Number(tr.dataset.plEffective) : null;
+  if (plEff == null || !Number.isFinite(plEff)) return null;
+  return factor === 1 ? plEff : Math.round(plEff * factor * 100) / 100;
+}
+
+// Ganti satuan → qty & harga dikonversi supaya nilai totalnya tetap sama.
+function onUnitChange(tr) {
+  const prevFactor = Number(tr.dataset.unitFactor) || 1;
+  const factor = unitFactor(tr);
+
+  if (prevFactor !== factor) {
+    const qtyEl = tr.querySelector('.line-qty');
+    const qty = Number(qtyEl.value) || 0;
+    if (qty > 0) {
+      qtyEl.value = Math.round((qty * prevFactor / factor) * 10000) / 10000;
+    }
+
+    const priceEl = tr.querySelector('.line-price');
+    const price = Number(priceEl.value) || 0;
+    const prevHint = Number(tr.dataset.unitPriceHint) || 0;
+    const newHint = targetListPricePerUnit(tr);
+
+    if (newHint != null) {
+      tr.dataset.unitPriceHint = String(newHint);
+      const plEl = tr.querySelector('.pl-readonly');
+      const baseUnit = tr.dataset.baseUnit || 'satuan';
+      plEl.value = fmt(newHint);
+      plEl.title = factor === 1
+        ? `Harga price list: ${fmt(Number(tr.dataset.plEffective))} per ${baseUnit}`
+        : `Harga price list ${fmt(Number(tr.dataset.plEffective))} per ${baseUnit} × ${fmtNum(factor, 4)} = ${fmt(newHint)} per ${tr.dataset.packLabel}`;
+      if (!price || Math.abs(price - prevHint) < 0.01) priceEl.value = newHint;
+    } else if (price > 0) {
+      priceEl.value = Math.round((price * prevFactor / factor) * 100) / 100;
+    }
+
+    tr.dataset.unitFactor = String(factor);
+  }
+
+  updatePackHint(tr);
+  recalcLine(tr);
+  recalcTotals();
+}
+
+// Hitung harga efektif + badge selisih per baris.
+// Harga efektif ditampilkan per SATUAN baris; perbandingan dengan price list
+// dan badge selisih memakai satuan DASAR supaya tetap sebanding.
 function recalcLine(tr) {
   const hasPrice = tr.dataset.hasPrice === 'true';
   const plEff = hasPrice ? Number(tr.dataset.plEffective) : null;
 
-  const qty = Number(tr.querySelector('.line-qty').value) || 0;
   const price = Number(tr.querySelector('.line-price').value) || 0;
   const disc = Number(tr.querySelector('.line-disc').value) || 0;
+  const factor = unitFactor(tr);
+  const priceBase = factor === 1 ? price : Math.round((price / factor) * 100) / 100;
   const eff = price * (1 - disc / 100);
+  const effBase = priceBase * (1 - disc / 100);
 
   const effEl = tr.querySelector('.line-eff');
   effEl.value = eff > 0 ? fmt(eff) : '0';
+  if (eff > 0) {
+    const baseUnit = tr.dataset.baseUnit || 'satuan';
+    effEl.title = factor === 1
+      ? `Harga efektif ${fmt(eff)} per ${baseUnit}`
+      : `Harga efektif ${fmt(eff)} per ${tr.dataset.packLabel} = ${fmt(effBase)} per ${baseUnit}`;
+  } else {
+    effEl.removeAttribute('title');
+  }
 
   const badgeEl = tr.querySelector('.line-status .so-badge');
   const reasonEl = tr.querySelector('.line-override-reason');
@@ -542,7 +571,7 @@ function recalcLine(tr) {
     return;
   }
 
-  const diff = eff - plEff;
+  const diff = effBase - plEff;
   const diffPct = plEff > 0 ? (diff / plEff) * 100 : 0;
 
   if (Math.abs(diff) < 0.01) {
@@ -574,11 +603,21 @@ function collectLines() {
   const lines = [];
   rows.forEach(r => {
     const item_id = Number(r.querySelector('.line-item').value) || null;
-    const qty = Number(r.querySelector('.line-qty').value) || 0;
-    const unit_price = Number(r.querySelector('.line-price').value) || 0;
+    const sell_qty = Number(r.querySelector('.line-qty').value) || 0;
+    const sell_unit_price = Number(r.querySelector('.line-price').value) || 0;
     const so_discount_pct = Number(r.querySelector('.line-disc').value) || 0;
     const reason = r.querySelector('.line-override-reason').value.trim() || null;
-    if (!item_id && !qty) return;
+    if (!item_id && !sell_qty) return;
+
+    // v11.88 — satuan baris dikonversi ke satuan DASAR untuk qty/unit_price
+    // (yang dipakai stok, jurnal, HPP & laporan). sell_* = snapshot satuan.
+    const sellUnit = r.querySelector('.line-unit')?.value === 'drum' ? 'drum' : 'base';
+    const factor = unitFactor(r);
+    const qty = sell_qty * factor;
+    const unit_price = factor === 1
+      ? sell_unit_price
+      : Math.round((sell_unit_price / factor) * 100) / 100;
+
     lines.push({
       item_id,
       qty,
@@ -586,8 +625,12 @@ function collectLines() {
       so_discount_pct,
       price_override_reason: reason,
       memo: null,
-      display_name: r.dataset.displayName || null,           // v7.F1
-      display_name_source: r.dataset.displaySource || 'beli'  // v7.F1
+      display_name: r.dataset.displayName || null,
+      display_name_source: r.dataset.displaySource || SOURCE_ORIGINAL,
+      // snapshot satuan jual (kolom baru di SQL-v11.87)
+      sell_unit: sellUnit,
+      sell_qty,
+      sell_unit_price
     });
   });
   return lines;
@@ -599,10 +642,13 @@ function collectLines() {
 function recalcTotals() {
   let total = 0;
   document.querySelectorAll('#soLines .so-line-row').forEach(r => {
-    const qty = Number(r.querySelector('.line-qty').value) || 0;
+    // Samakan dengan DB: qty & harga dikonversi ke satuan dasar lebih dulu.
+    const factor = unitFactor(r);
+    const qty = (Number(r.querySelector('.line-qty').value) || 0) * factor;
     const price = Number(r.querySelector('.line-price').value) || 0;
+    const priceBase = factor === 1 ? price : Math.round((price / factor) * 100) / 100;
     const disc = Number(r.querySelector('.line-disc').value) || 0;
-    const sub = qty * price * (1 - disc / 100);
+    const sub = qty * priceBase * (1 - disc / 100);
     total += sub;
   });
   const ppn = total * state.ppnRate / 100;
@@ -784,8 +830,8 @@ async function onEdit(soId) {
       addLine();
       const row = document.querySelector(`#soLines .so-line-row[data-line-id="${state.lineCount}"]`);
 
-      // v7.F1 — match option by item_id + display_source (+ display_name kalau custom)
-      const targetSource = l.display_name_source || 'beli';
+      // match option by item_id + display_source (+ display_name kalau custom)
+      const targetSource = l.display_name_source || SOURCE_ORIGINAL;
       const targetName = l.display_name || '';
       const opts = [...row.querySelector('.line-item').options];
       let opt = opts.find(o =>
@@ -794,34 +840,48 @@ async function onEdit(soId) {
         (targetSource === 'custom' ? o.dataset.displayName === targetName : true)
       );
       if (!opt) {
-        // fallback: option pertama dengan item_id sama
-        opt = opts.find(o => Number(o.value) === l.item_id);
+        // fallback: opsi nama asli (atau opsi pertama) dengan item_id sama
+        opt = opts.find(o => Number(o.value) === l.item_id && o.dataset.displaySource === SOURCE_ORIGINAL)
+           || opts.find(o => Number(o.value) === l.item_id);
       }
       if (opt) {
         row.querySelector('.line-item').value = opt.value;
-        row.dataset.displaySource = opt.dataset.displaySource || 'beli';
+        row.dataset.displaySource = opt.dataset.displaySource || SOURCE_ORIGINAL;
         row.dataset.displayName = opt.dataset.displayName || '';
       }
 
-      // v11.86 — tampilkan nama yang akan tercetak untuk baris ini
+      // tampilkan nama yang akan tercetak untuk baris ini
       updateDisplayPreview(row);
+
+      // v11.88 — satuan jual tersimpan (SO lama tanpa sell_unit -> 'base')
+      const sellUnit = l.sell_unit === 'drum' ? 'drum' : 'base';
+      fillUnitOptions(row, sellUnit);
+      const factor = unitFactor(row);
 
       if (l.price_list_price != null) {
         row.dataset.hasPrice = 'true';
         row.dataset.plPrice = l.price_list_price;
         row.dataset.plDiscount = l.price_list_discount_pct;
         row.dataset.plEffective = l.price_list_effective_price;
-        row.querySelector('.pl-readonly').value = fmt(l.price_list_effective_price);
-        row.querySelector('.pl-readonly').title =
-          `Harga: ${fmt(l.price_list_price)} · Diskon: ${l.price_list_discount_pct || 0}%`;
+        const plUnit = factor === 1
+          ? Number(l.price_list_effective_price)
+          : Math.round(Number(l.price_list_effective_price) * factor * 100) / 100;
+        row.dataset.unitPriceHint = String(plUnit);
+        row.querySelector('.pl-readonly').value = fmt(plUnit);
+        row.querySelector('.pl-readonly').title = factor === 1
+          ? `Harga: ${fmt(l.price_list_price)} per ${row.dataset.baseUnit || 'satuan'} · Diskon: ${l.price_list_discount_pct || 0}%`
+          : `Harga PL ${fmt(l.price_list_price)} × ${fmtNum(factor, 4)} = ${fmt(plUnit)} per ${row.dataset.packLabel}`;
       } else {
         row.dataset.hasPrice = 'false';
         row.querySelector('.pl-readonly').value = '—';
       }
-      row.querySelector('.line-qty').value = l.qty;
-      row.querySelector('.line-price').value = l.unit_price;
+      row.querySelector('.line-qty').value =
+        sellUnit === 'drum' && l.sell_qty != null ? l.sell_qty : l.qty;
+      row.querySelector('.line-price').value =
+        sellUnit === 'drum' && l.sell_unit_price != null ? l.sell_unit_price : l.unit_price;
       row.querySelector('.line-disc').value = l.so_discount_pct || 0;
       row.querySelector('.line-override-reason').value = l.price_override_reason || '';
+      updatePackHint(row);
       recalcLine(row);
     }
     recalcTotals();
