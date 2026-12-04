@@ -234,13 +234,20 @@
     import { supabase } from './js/supabase-client.js';
 
     // v11.88 — penanda build (verifikasi cache di browser / edge Vercel)
-    const BUILD = 'v11.88.0';
+    // v11.92.3 — nama pada blok "Ditagihkan Kepada" memakai partners.legal_name
+    //            (fallback ke partners.name).
+    const BUILD = 'v11.92.3';
     document.body.dataset.build = BUILD;
     console.log('[invoice-print] build', BUILD);
 
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
       '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
     }[c]));
+
+    // v11.92.3 — nama yang tercetak di Invoice: `legal_name` (nama lengkap)
+    // kalau diisi, kalau tidak pakai `name`. Dropdown aplikasi tetap `name`.
+    const printPartnerName = p =>
+      String(p?.legal_name ?? '').trim() || String(p?.name ?? '').trim();
 
     function fmtMoney(n) {
       return 'Rp ' + Number(n || 0).toLocaleString('id-ID', {
@@ -321,7 +328,7 @@
           .from('sales_orders')
           .select(`
             *,
-            partners!inner(code, name, phone, email, address)
+            partners!inner(*)
           `)
           .eq('id', soId)
           .single();
@@ -535,11 +542,18 @@
         <div class="info-grid">
           <div class="info-block">
             <div class="info-block-title">Ditagihkan Kepada</div>
-            <div class="info-block-name">${esc(partner.name)}</div>
+            <div class="info-block-name">${esc(printPartnerName(partner))}</div>
             <div class="info-block-detail">
-              ${partner.address ? esc(partner.address) + '<br>' : ''}
-              ${partner.phone ? 'Telp: ' + esc(partner.phone) : ''}
-              ${partner.email ? '<br>Email: ' + esc(partner.email) : ''}
+              ${[
+                  ...[partner.address, partner.address2, partner.address3]
+                      .map(v => String(v ?? '').trim())
+                      .filter(Boolean)
+                      .map(esc),
+                  ...(String(partner.contact_person ?? '').trim()
+                      ? ['Up: ' + esc(partner.contact_person)] : []),
+                  ...(partner.phone ? ['Telp: ' + esc(partner.phone)] : []),
+                  ...(partner.email ? ['Email: ' + esc(partner.email)] : [])
+                ].join('<br>')}
             </div>
           </div>
           <div class="info-block">

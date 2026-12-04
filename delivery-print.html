@@ -288,7 +288,9 @@
     import { supabase } from './js/supabase-client.js';
 
     // v11.88 — penanda build (verifikasi cache di browser / edge Vercel)
-    const BUILD = 'v11.88.0';
+    // v11.92.3 — nama pada blok "Kepada" memakai partners.legal_name
+    //            (fallback ke partners.name).
+    const BUILD = 'v11.92.3';
     document.body.dataset.build = BUILD;
     console.log('[delivery-print] build', BUILD);
 
@@ -301,6 +303,30 @@
 
     // Alamat lengkap: pertahankan baris baru (multi-line) dari field partners.address
     const escLines = s => esc(s).replace(/\r?\n/g, '<br>');
+
+// v11.92.3 — nama yang tercetak di DO: `legal_name` (nama lengkap) kalau diisi,
+// kalau tidak pakai `name`. Dropdown aplikasi tetap memakai `name`.
+const printPartnerName = p =>
+  String(p?.legal_name ?? '').trim() || String(p?.name ?? '').trim();
+
+// v11.92 — alamat partner kini 3 baris (address/address2/address3) + contact
+// person, semuanya opsional. Menghasilkan blok <br> siap cetak; kalau semua
+// kosong tampil "(alamat belum diisi)".
+function partnerAddressBlock(partner) {
+  const lines = [];
+  const a1 = String(partner.address  ?? '').trim();
+  const a2 = String(partner.address2 ?? '').trim();
+  const a3 = String(partner.address3 ?? '').trim();
+  if (a1) lines.push(escLines(a1));
+  if (a2) lines.push(esc(a2));
+  if (a3) lines.push(esc(a3));
+  if (!lines.length) lines.push('<span style="color:#9ca3af;">(alamat belum diisi)</span>');
+  const cp = String(partner.contact_person ?? '').trim();
+  if (cp) lines.push('Up: ' + esc(cp));
+  if (partner.phone) lines.push('Telp: ' + esc(partner.phone));
+  if (partner.email) lines.push('Email: ' + esc(partner.email));
+  return lines.join('<br>');
+}
 
     function fmtQty(n) {
       return Number(n || 0).toLocaleString('id-ID', {
@@ -408,7 +434,7 @@
             id, do_no, do_date, status, notes, so_id,
             sales_orders!inner(
               id, so_no, so_date, partner_id, description,
-              partners!inner(code, name, phone, email, address)
+              partners!inner(*)
             )
           `)
           .eq('id', doId)
@@ -516,13 +542,9 @@
           <div class="info-grid">
             <div class="info-block">
               <div class="info-block-title">Kepada</div>
-              <div class="info-block-name">${esc(partner.name)}</div>
+              <div class="info-block-name">${esc(printPartnerName(partner))}</div>
               <div class="info-block-detail">
-                ${partner.address
-                  ? escLines(partner.address) + '<br>'
-                  : '<span style="color:#9ca3af;">(alamat belum diisi)</span><br>'}
-                ${partner.phone ? 'Telp: ' + esc(partner.phone) + '<br>' : ''}
-                ${partner.email ? 'Email: ' + esc(partner.email) : ''}
+                ${partnerAddressBlock(partner)}
               </div>
             </div>
             <div class="info-block">

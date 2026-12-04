@@ -52,6 +52,11 @@
           </div>
         </div>
 
+        <!-- v11.92 — pratinjau data pelanggan yang akan tercetak di Invoice & DO
+             (nama lengkap + 3 baris alamat + contact person). Diisi oleh
+             renderPartnerPreview() di js/sales-order-page.js. -->
+        <div id="partnerPreview" class="partner-preview" hidden></div>
+
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
           <label style="font-size:13px;font-weight:500;">Baris Item</label>
           <button type="button" class="btn btn-secondary" id="addLineBtn">+ Tambah Item</button>
@@ -274,6 +279,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.91.0"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.92.3"></script>
 </body>
 </html>
