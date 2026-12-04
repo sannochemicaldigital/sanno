@@ -4,7 +4,7 @@ import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { markDelivered, cancelDO } from './delivery.js';
+import { markDelivered, cancelDO, updateDODate } from './delivery.js';
 import { supabase } from './supabase-client.js';
 
 function toast(msg, isError = false) {
@@ -65,6 +65,7 @@ const state = {
   canPrint: false,
   canReissue: false,
   canEditName: false,        // v7.F4b
+  canEditDate: false,        // v11.85 — ubah tanggal kirim
   filterStatus: '',
   onlyActive: false,
   search: '',
@@ -87,6 +88,7 @@ const state = {
   state.canPrint    = await hasPermission('delivery.view');
   state.canReissue  = state.canDeliver;
   state.canEditName = await hasPermission('delivery.edit_display_name');   // v7.F4b
+  state.canEditDate = await hasPermission('delivery.edit_date');           // v11.85
 
   await bindFilters();
   await renderList();
@@ -193,6 +195,12 @@ function renderCard(d) {
                           data-edit-name="${d.id}">✏️ Edit Nama</button>`);
   }
 
+  // v11.85 — Ubah tanggal kirim (DO issued)
+  if (state.canEditDate && d.status === 'issued') {
+    buttons.push(`<button class="btn btn-secondary" style="padding:6px 12px;font-size:12px;background:#e0f2fe;color:#075985;"
+                          data-edit-date="${d.id}">📅 Tanggal Kirim</button>`);
+  }
+
   // Re-issue — hanya kalau can_reissue=true
   if (state.canReissue && d.can_reissue) {
     buttons.push(`<button class="btn btn-primary" style="padding:6px 12px;font-size:12px;background:#7c3aed;color:#fff;"
@@ -224,7 +232,7 @@ function renderCard(d) {
           <span style="font-size:13px;">SO ${esc(d.so_no || '')} · ${esc(d.partner_name || '')}</span>
         </div>
         <div style="text-align:right;font-size:13px;">
-          <div style="color:#6b7280;font-size:12px;">${esc(d.do_date)}</div>
+          <div style="color:#6b7280;font-size:12px;">Tanggal kirim: <b>${esc(d.do_date)}</b></div>
         </div>
       </div>
       ${expiryHtml}
@@ -251,6 +259,10 @@ function bindCardActions(wrap) {
   // v7.F4b — Edit Nama
   wrap.querySelectorAll('[data-edit-name]').forEach(btn => {
     btn.addEventListener('click', () => onEditName(Number(btn.dataset.editName)));
+  });
+  // v11.85 — Ubah tanggal kirim
+  wrap.querySelectorAll('[data-edit-date]').forEach(btn => {
+    btn.addEventListener('click', () => onEditDate(Number(btn.dataset.editDate)));
   });
 }
 
@@ -341,4 +353,80 @@ async function onReissue(doId) {
 function onEditName(doId) {
   if (!state.canEditName) { toast('Tidak ada akses edit nama', true); return; }
   window.open(`./delivery-edit.html?id=${doId}`, '_blank');
+}
+
+// ============================================================
+// v11.85 — UBAH TANGGAL KIRIM (delivery_orders.do_date)
+// Hanya DO berstatus 'issued'. Alasan wajib (audit log).
+// Tanggal < tanggal SO / periode terkunci / DO delivered -> ditolak RPC
+// update_do_date (SQL-v11.85-ubah-tanggal-do.sql).
+// ============================================================
+function isValidIsoDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s + 'T00:00:00');
+  if (isNaN(d.getTime())) return false;
+  const back = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return back === s;   // menolak tanggal mustahil, mis. 2026-02-31
+}
+
+function fmtDateId(s) {
+  if (!s) return '—';
+  const d = new Date(String(s) + 'T00:00:00');
+  if (isNaN(d.getTime())) return String(s);
+  return d.toLocaleDateString('id-ID', {
+    weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
+  });
+}
+
+async function onEditDate(doId) {
+  if (!state.canEditDate) { toast('Tidak ada akses ubah tanggal kirim', true); return; }
+
+  const d = state.list.find(x => Number(x.id) === Number(doId));
+  if (!d) { toast('DO tidak ditemukan di daftar, muat ulang halaman', true); return; }
+  if (d.status !== 'issued') {
+    toast('Tanggal kirim hanya bisa diubah saat DO issued', true);
+    return;
+  }
+
+  const input = prompt(
+    `Tanggal kirim baru untuk ${d.do_no}\n` +
+    `Format: YYYY-MM-DD (sekarang: ${d.do_date})`,
+    d.do_date
+  );
+  if (input === null) return;
+
+  const doDate = input.trim();
+  if (!isValidIsoDate(doDate)) {
+    toast('Format tanggal harus YYYY-MM-DD dan tanggalnya valid', true);
+    return;
+  }
+
+  const reason = prompt('Alasan perubahan tanggal (wajib, untuk audit):');
+  if (reason === null) return;
+  if (!reason.trim()) { toast('Alasan perubahan wajib diisi', true); return; }
+
+  const note = prompt(
+    'Catatan DO (opsional, ikut tercetak di DO).\n' +
+    'Kosongkan bila tidak ingin mengubah catatan.',
+    ''
+  );
+  if (note === null) return;
+
+  try {
+    const res = await updateDODate({
+      doId,
+      doDate,
+      reason: reason.trim(),
+      note: note.trim() ? note.trim() : null
+    });
+
+    if (res && res.changed === false) {
+      toast('Tanggal & catatan tidak berubah');
+    } else {
+      toast(`✓ Tanggal kirim ${d.do_no} menjadi ${fmtDateId(doDate)}`);
+    }
+    await renderList();
+  } catch (err) {
+    toast('Gagal: ' + (err.message || err), true);
+  }
 }
