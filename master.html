@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Master Data — Sanno Accounting</title>
-  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/style.css?v=11.92.4">
 </head>
 <body>
   <div class="container">
@@ -67,16 +67,16 @@
     <section id="tab-partner" class="tab-panel" style="display:none;">
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Tambah Partner</h3>
-        <form id="form-partner">
-          <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
-            <div class="form-row"><label>Kode <span style="font-weight:400;color:#6b7280;">(otomatis)</span></label><input name="code" placeholder="otomatis: C / V / T" title="Terisi otomatis mengikuti Tipe: Customer = C, Vendor/Both = V, Pihak Ketiga = T. Boleh diubah manual."></div>
-            <div class="form-row"><label>Nama</label><input name="name" placeholder="Nama partner" required></div>
+        <form id="form-partner" class="partner-form">
+          <div class="grid">
+            <div class="form-row"><label>Kode <span style="font-weight:400;color:#6b7280;">(otomatis)</span></label><input name="code" style="width:6ch" placeholder="otomatis: C / V / T" title="Terisi otomatis mengikuti Tipe: Customer = C, Vendor/Both = V, Pihak Ketiga = T. Boleh diubah manual."></div>
+            <div class="form-row"><label>Nama</label><input name="name" style="width:23ch" placeholder="Nama partner" required></div>
             <!-- v11.92.3 — nama cetak: dipakai di Invoice & DO. Kalau kosong,
                  dokumen memakai kolom Nama di atas; dropdown tetap pakai Nama. -->
-            <div class="form-row"><label>Nama di dokumen <span style="font-weight:400;color:#6b7280;">(opsional)</span></label><input name="legal_name" maxlength="200" placeholder="Nama lengkap untuk Invoice/DO" title="Kosongkan kalau sama dengan Nama. Kalau diisi, nama ini yang tercetak di Invoice & Delivery Order; dropdown tetap memakai Nama."></div>
+            <div class="form-row"><label>Nama di dokumen <span style="font-weight:400;color:#6b7280;">(opsional)</span></label><input name="legal_name" style="width:33ch" maxlength="200" placeholder="Nama lengkap untuk Invoice/DO" title="Kosongkan kalau sama dengan Nama. Kalau diisi, nama ini yang tercetak di Invoice & Delivery Order; dropdown tetap memakai Nama."></div>
             <div class="form-row">
               <label>Tipe</label>
-              <select name="type" required>
+              <select name="type" style="width:10ch" required title="Tipe partner: Customer / Vendor / Customer & Vendor (both) / Pihak Ketiga. Pilihan panjang tampil terpotong karena kotaknya dibuat ringkas — buka daftar untuk melihat teks penuh.">
                 <option value="">— pilih —</option>
                 <option value="customer">Customer</option>
                 <option value="vendor">Vendor</option>
@@ -84,13 +84,14 @@
                 <option value="third_party">Pihak Ketiga</option>
               </select>
             </div>
-            <div class="form-row"><label>Telepon</label><input name="phone" placeholder="08xx"></div>
-            <div class="form-row"><label>Email</label><input name="email" type="email"></div>
-            <!-- v11.92 — alamat 3 baris + contact person, semuanya OPSIONAL -->
-            <div class="form-row"><label>Contact person</label><input name="contact_person" placeholder="Opsional, mis. Bp. Andi" maxlength="100"></div>
-            <div class="form-row"><label>Alamat baris 1</label><input name="address" placeholder="Opsional, mis. Jl. ..."></div>
-            <div class="form-row"><label>Alamat baris 2</label><input name="address2" placeholder="Opsional, mis. kawasan/pergudangan"></div>
-            <div class="form-row"><label>Alamat baris 3</label><input name="address3" placeholder="Opsional, mis. Jakarta Utara"></div>
+            <div class="form-row"><label>Telepon</label><input name="phone" style="width:23ch" placeholder="08xx"></div>
+            <div class="form-row"><label>Email</label><input name="email" style="width:23ch" type="email"></div>
+            <!-- v11.92 — alamat 3 baris + contact person, semuanya OPSIONAL.
+                 v11.92.4 — lebar Alamat ditambah 20 karakter (43ch). -->
+            <div class="form-row"><label>Contact person</label><input name="contact_person" style="width:23ch" placeholder="Opsional, mis. Bp. Andi" maxlength="100"></div>
+            <div class="form-row"><label>Alamat baris 1</label><input name="address" style="width:43ch" placeholder="Opsional, mis. Jl. ..."></div>
+            <div class="form-row"><label>Alamat baris 2</label><input name="address2" style="width:43ch" placeholder="Opsional, mis. kawasan/pergudangan"></div>
+            <div class="form-row"><label>Alamat baris 3</label><input name="address3" style="width:43ch" placeholder="Opsional, mis. Jakarta Utara"></div>
           </div>
           <div class="form-actions">
             <button type="submit" class="btn btn-primary" id="partnerSubmitBtn">Simpan Partner</button>
@@ -145,6 +146,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.92.3"></script>
+  <script type="module" src="./js/master.js?v=11.92.4"></script>
 </body>
 </html>
