@@ -91,19 +91,21 @@
               </tr>
             </thead>
             <tbody id="soLines">
+              <!-- v11.91 — data-label = judul kolom yang tampil di HP
+                   (<=640px, <thead> disembunyikan oleh css/style.css). -->
               <tr class="so-line-placeholder">
-                <td><select disabled><option>— pilih item —</option></select>
+                <td data-label="Item"><select disabled><option>— pilih item —</option></select>
                   <div class="line-display-preview">Cetak: —</div></td>
-                <td><select disabled><option>—</option></select>
+                <td data-label="Satuan"><select disabled><option>—</option></select>
                   <div class="line-pack-hint">—</div></td>
-                <td class="num"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
-                <td class="num"><input type="text" disabled class="pl-readonly" placeholder="—"></td>
-                <td class="num"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
-                <td class="num"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
-                <td class="num"><input type="text" disabled class="line-eff" placeholder="0"></td>
-                <td><span class="so-badge ok">Sesuai</span></td>
-                <td><input type="text" disabled class="line-override-reason" placeholder="—"></td>
-                <td><button type="button" class="line-remove" disabled>×</button></td>
+                <td class="num" data-label="Qty"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
+                <td class="num" data-label="Harga PL"><input type="text" disabled class="pl-readonly" placeholder="—"></td>
+                <td class="num" data-label="Harga Diajukan"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
+                <td class="num" data-label="Diskon %"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
+                <td class="num" data-label="Harga Efektif"><input type="text" disabled class="line-eff" placeholder="0"></td>
+                <td data-label="Status"><span class="so-badge ok">Sesuai</span></td>
+                <td data-label="Alasan Override"><input type="text" disabled class="line-override-reason" placeholder="—"></td>
+                <td data-label="Hapus"><button type="button" class="line-remove" disabled>×</button></td>
               </tr>
             </tbody>
           </table>
@@ -235,8 +237,43 @@
     }
     .so-line-table .line-pack-hint.is-empty { color: #9ca3af; }
     .so-line-table .line-pack-hint b { color: #374151; }
+
+    /* v11.91 — LAYAR HP (<=640px).
+       Di lebar ini css/style.css baris 217-226 mengubah SEMUA tabel jadi kartu
+       dan menyembunyikan <thead>, sehingga judul kolom hilang. Karena itu tiap
+       <td> di tabel ini membawa data-label (lihat addLine() di
+       js/sales-order-page.js + baris placeholder di atas) — pola yang sama
+       dengan daftar invoice historis di piutang.html. Aturan di bawah hanya
+       merapikan tata letak kartunya. */
+    @media (max-width: 640px) {
+      .so-line-table { table-layout: auto; }
+      .so-line-table colgroup { display: none; }   /* lebar kolom tetap tidak dipakai */
+      /* Form header: satu kolom di HP. Baris Deskripsi memakai
+         style="grid-column: span 2" yang bisa memaksa lebar melebihi layar
+         (grid auto-fit jadi 1 kolom di HP) dan memunculkan gulir horizontal. */
+      #form-so .grid { grid-template-columns: 1fr !important; }
+      #form-so .grid > .form-row { grid-column: auto !important; }
+      .so-line-table tr { padding: 10px 12px; }
+      .so-line-table td {
+        flex-wrap: wrap;            /* field panjang turun ke baris berikutnya */
+        align-items: center;
+        gap: 8px;
+        padding: 5px 0;
+        font-size: 13px;
+      }
+      .so-line-table td::before { flex: 0 0 auto; min-width: 92px; }
+      .so-line-table td > input,
+      .so-line-table td > select { flex: 1 1 0; min-width: 0; font-size: 13px; padding: 7px 8px; }
+      /* Keterangan "Cetak:" dan hitungan kemasan: satu baris penuh di bawah field */
+      .so-line-table .line-display-preview,
+      .so-line-table .line-pack-hint {
+        flex: 1 0 100%; margin-top: 0; text-align: left;
+      }
+      .so-line-table .so-badge { margin-left: auto; }
+      .so-line-table .line-remove { width: 34px; height: 34px; margin-left: auto; }
+    }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.90.0"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.91.0"></script>
 </body>
 </html>
