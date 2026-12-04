@@ -6,9 +6,11 @@ import { listPartners, createPartner, updatePartner, suggestPartnerCode, isPartn
 import { listItems, createItem, updateItemName, suggestItemSku, isItemSkuUsed } from './items.js?v=11.80.1';
 import { hasPermission } from './permissions.js';
 
-// v11.55.1 — penanda build untuk mendeteksi cache browser basi setelah deploy.
-document.body.dataset.build = '11.80.1';
-console.log('[master] build v11.80.1');
+// Penanda build untuk mendeteksi cache browser basi setelah deploy.
+// Kalau di console masih muncul versi lama, halaman masih dari cache.
+document.body.dataset.build = '11.92.4';
+console.log('[master] build v11.92.4 — form Partner: lebar field mengikuti isi '
+  + '(Kode 6ch, Tipe 10ch, Alamat 43ch) + legal_name/contact/alamat 3 baris');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
