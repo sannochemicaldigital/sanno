@@ -17,7 +17,7 @@ import { supabase } from './supabase-client.js';
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
 // sales-order.html supaya browser tidak memakai modul lama.
 // ============================================================
-const BUILD = 'v11.80.1';
+const BUILD = 'v11.86.0';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -62,6 +62,65 @@ function fmtDate(d) {
     day: '2-digit', month: 'short', year: 'numeric'
   });
 }
+
+// ============================================================
+// v11.86 — NAMA DAGANG (ALIAS) DI BARIS SO
+// ============================================================
+// Sumber nama dari RPC list_items_for_so_dropdown():
+//   beli   -> items.nama_beli        (nama di dokumen pembelian)
+//   jual   -> items.nama_jual        (nama dagang di master item)
+//   custom -> item_display_names     (alias terdaftar, dikurasi admin)
+// Sales lebih relevan dengan nama dagang, jadi untuk SKU yang sama opsi
+// jual/custom ditaruh DI ATAS opsi nama beli (urutan RPC: beli, custom, jual).
+const SOURCE_TAG = { jual: '· jual', custom: '· dagang', beli: '' };
+const SOURCE_LABEL = {
+  jual: 'Nama jual',
+  custom: 'Nama dagang (alias)',
+  beli: 'Nama beli'
+};
+const SOURCE_PRIORITY = { jual: 0, custom: 1, beli: 2 };
+
+function sortItemOptions(opts) {
+  return [...opts]
+    .sort((a, b) => {
+      const skuA = a.sku || '';
+      const skuB = b.sku || '';
+      if (skuA !== skuB) return skuA.localeCompare(skuB);
+      const pa = SOURCE_PRIORITY[a.display_source] ?? 9;
+      const pb = SOURCE_PRIORITY[b.display_source] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return String(a.display_label || '').localeCompare(String(b.display_label || ''));
+    });
+}
+
+function optionLabel(o) {
+  const tag = SOURCE_TAG[o.display_source] || '';
+  return tag ? `${o.display_label}  ${tag}` : o.display_label;
+}
+
+// Perlihatkan nama yang benar-benar akan tercetak di DO & Invoice
+function updateDisplayPreview(tr) {
+  const el = tr.querySelector('.line-display-preview');
+  if (!el) return;
+  const sel = tr.querySelector('.line-item');
+  const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+
+  if (!sel || !sel.value || !opt) {
+    el.textContent = 'Cetak: —';
+    el.className = 'line-display-preview';
+    el.removeAttribute('title');
+    return;
+  }
+
+  const src = opt.dataset.displaySource || 'beli';
+  const name = opt.dataset.displayName || '';
+  const srcLabel = SOURCE_LABEL[src] || src;
+  el.innerHTML = `Cetak: <b>${esc(name)}</b>` +
+    (src === 'beli' ? '' : `<span class="src">${esc(srcLabel)}</span>`);
+  el.className = 'line-display-preview is-' + src;
+  el.title = `Nama yang tercetak di DO & Invoice: ${name} (${srcLabel})`;
+}
+
 
 // ============================================================
 // INIT
@@ -116,7 +175,8 @@ async function loadMaster() {
   state.itemsById = Object.fromEntries(its.map(i => [i.id, i]));
 
   // v7.F1 — load opsi nama (flat) untuk dropdown SO
-  state.itemOptions = await listItemsForSODropdown(null);
+  // v11.86 — urutkan: per SKU, nama dagang (jual/custom) di atas nama beli
+  state.itemOptions = sortItemOptions(await listItemsForSODropdown(null));
 
   let visiblePartners = parts;
   if (state.role === 'sales') {
@@ -337,10 +397,11 @@ function addLine() {
           `<option value="${o.item_id}"
                    data-display-source="${esc(o.display_source)}"
                    data-display-name="${esc(o.display_name)}">
-             ${esc(o.display_label)}
+             ${esc(optionLabel(o))}
            </option>`
         ).join('')}
       </select>
+      <div class="line-display-preview">Cetak: —</div>
     </td>
     <td class="num">
       <input type="number" class="line-qty" placeholder="0" min="0.0001" step="0.0001" required
@@ -403,6 +464,9 @@ async function onItemChange(e) {
   // v7.F1 — simpan display info di dataset
   tr.dataset.displaySource = displaySource;
   tr.dataset.displayName = displayName;
+
+  // v11.86 — tampilkan nama yang akan tercetak
+  updateDisplayPreview(tr);
 
   if (!itemId) {
     tr.querySelector('.pl-readonly').value = '';
@@ -738,6 +802,9 @@ async function onEdit(soId) {
         row.dataset.displaySource = opt.dataset.displaySource || 'beli';
         row.dataset.displayName = opt.dataset.displayName || '';
       }
+
+      // v11.86 — tampilkan nama yang akan tercetak untuk baris ini
+      updateDisplayPreview(row);
 
       if (l.price_list_price != null) {
         row.dataset.hasPrice = 'true';
