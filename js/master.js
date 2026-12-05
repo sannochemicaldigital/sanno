@@ -2,15 +2,21 @@
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { listAccounts, createAccount, updateAccount } from './accounts.js';
-import { listPartners, createPartner, updatePartner, suggestPartnerCode, isPartnerCodeUsed } from './partners.js?v=11.80.1';
+// v11.93 — lokasi pengiriman partner (satu customer, banyak alamat kirim).
+import {
+  listPartners, createPartner, updatePartner, suggestPartnerCode, isPartnerCodeUsed,
+  listShipAddresses, createShipAddress, updateShipAddress,
+  setShipAddressActive, deleteShipAddress
+} from './partners.js?v=11.93.1';
 import { listItems, createItem, updateItemName, suggestItemSku, isItemSkuUsed } from './items.js?v=11.80.1';
 import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.92.4';
-console.log('[master] build v11.92.4 — form Partner: lebar field mengikuti isi '
-  + '(Kode 6ch, Tipe 10ch, Alamat 43ch) + legal_name/contact/alamat 3 baris');
+document.body.dataset.build = '11.93.1';
+console.log('[master] build v11.93.1 — form Partner: lebar field mengikuti isi '
+  + '(Kode 6ch, Tipe 10ch, Alamat 43ch) + legal_name/contact/alamat 3 baris '
+  + '+ kartu "Lokasi Pengiriman" (partner_ship_addresses, tombol Lokasi di Daftar Partner)');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -49,7 +55,12 @@ const state = {
   editingItemId: null,     // v11.55.0 — item yang sedang diedit nama
   canEditItem: false,      // v11.55.0 — hasil hasPermission('inventory.item.edit')
   suggestedPartnerCode: '',  // v11.80.1 - kode usulan terakhir (agar ketikan manual tidak tertimpa)
-  items: []                // v11.55.0 — cache daftar item (untuk form edit)
+  items: [],               // v11.55.0 — cache daftar item (untuk form edit)
+  // v11.93 — lokasi pengiriman partner
+  partners: [],            // cache daftar partner (judul kartu lokasi)
+  shipPartnerId: null,     // partner yang kartu lokasi pengirimannya sedang dibuka
+  shipAddresses: [],       // cache lokasi pengiriman partner tsb (untuk form edit)
+  editingShipAddrId: null  // v11.93 — lokasi yang sedang diubah
 };
 
 const canEdit = () =>
@@ -88,6 +99,14 @@ const canEdit = () =>
   document.getElementById('partnerCancelBtn').addEventListener('click', cancelEditPartner);
   document.getElementById('accountCancelBtn').addEventListener('click', cancelEditAccount);
   document.getElementById('itemCancelBtn').addEventListener('click', cancelEditItem);
+
+  // v11.93 — kartu "Lokasi Pengiriman" partner (satu customer, banyak alamat kirim)
+  document.getElementById('form-ship-addr').addEventListener('submit', onSubmitShipAddr);
+  document.getElementById('shipAddrCancelBtn').addEventListener('click', () => {
+    resetShipAddrForm();
+    toast('Edit lokasi dibatalkan');
+  });
+  document.getElementById('shipAddrCloseBtn').addEventListener('click', closeShipAddresses);
 
   // Auto-format kode akun saat blur (ketik 11140 -> 1-1140)
   document.getElementById('form-account').code.addEventListener('blur', (e) => {
@@ -279,6 +298,7 @@ async function renderPartners() {
   const tb = document.getElementById('tbody-partners');
   try {
     const rows = await listPartners();
+    state.partners = rows;     // v11.93 — dipakai judul kartu Lokasi Pengiriman
     tb.innerHTML = rows.map(p => `
       <tr data-partner-id="${p.id}">
         <td data-label="Kode">${esc(p.code || '—')}</td>
@@ -289,7 +309,8 @@ async function renderPartners() {
         <td data-label="Alamat / Kontak">${partnerAddressHtml(p)}</td>
         <td data-label="Aksi">
           ${canEdit()
-            ? `<button class="btn btn-sm btn-edit-partner" data-id="${p.id}">Edit</button>`
+            ? `<button class="btn btn-sm btn-edit-partner" data-id="${p.id}">Edit</button>
+               <button class="btn btn-sm btn-ship-partner" data-id="${p.id}" title="Atur lokasi pengiriman (alamat kirim) partner ini">Lokasi</button>`
             : `<span style="color:#9ca3af;">—</span>`}
         </td>
       </tr>
@@ -297,6 +318,10 @@ async function renderPartners() {
 
     tb.querySelectorAll('.btn-edit-partner').forEach(btn => {
       btn.addEventListener('click', () => startEditPartner(Number(btn.dataset.id)));
+    });
+    // v11.93 — buka kartu "Lokasi Pengiriman" untuk partner ini.
+    tb.querySelectorAll('.btn-ship-partner').forEach(btn => {
+      btn.addEventListener('click', () => openShipAddresses(Number(btn.dataset.id)));
     });
   } catch (err) {
     toast('Gagal memuat partner: ' + err.message, true);
@@ -418,6 +443,221 @@ async function onSubmitPartner(e) {
         : 'Gagal simpan partner: ' + (err.message || err), true);
   } finally {
     btn.disabled = false;
+  }
+}
+
+// ============================================================
+// v11.93 — LOKASI PENGIRIMAN PARTNER (satu partner, banyak alamat kirim)
+// ============================================================
+// Kartu ini terpisah dari form Partner: alamat utama/penagihan tetap di
+// partners.address / address2 / address3, sedangkan daftar di sini adalah
+// alamat KIRIM yang dipilih di Sales Order (sales_orders.ship_addr_id) dan
+// dipakai cetakan Delivery Order / Invoice.
+// RLS SQL-v11.93: lihat = semua login, tambah/ubah = admin & superadmin,
+// hapus = superadmin. Karena itu pengelolaan hanya dibuka untuk admin+.
+function shipAddrBadge(a) {
+  const utama = a.is_default
+    ? '<span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-weight:600;font-size:12px;">Utama</span>'
+    : '';
+  const aktif = a.is_active
+    ? '<span style="background:#d1fae5;color:#065f46;padding:2px 6px;border-radius:4px;font-weight:600;font-size:12px;">Aktif</span>'
+    : '<span style="background:#e5e7eb;color:#374151;padding:2px 6px;border-radius:4px;font-weight:600;font-size:12px;">Nonaktif</span>';
+  return [utama, aktif].filter(Boolean).join(' ');
+}
+
+function shipAddrAlamatHtml(a) {
+  const lines = [a.addr1, a.addr2, a.addr3]
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean);
+  return lines.length ? lines.map(esc).join('<br>') : '<span style="color:#9ca3af;">—</span>';
+}
+
+// Buka kartu lokasi untuk satu partner (tombol "Lokasi" di Daftar Partner).
+async function openShipAddresses(partnerId) {
+  const p = state.partners.find(x => Number(x.id) === Number(partnerId));
+  if (!p) { toast('Partner tidak ditemukan', true); return; }
+
+  state.shipPartnerId = Number(partnerId);
+  document.getElementById('shipAddrTitle').textContent =
+    `Lokasi Pengiriman — ${p.code || '—'} ${p.name || ''}`;
+  document.getElementById('shipAddrMainAddress').innerHTML =
+    'Alamat utama/penagihan (dipakai kalau Sales Order tidak memilih lokasi):<br>'
+    + partnerAddressHtml(p);
+
+  const card = document.getElementById('card-ship-addr');
+  card.style.display = 'block';
+  resetShipAddrForm();
+  await renderShipAddresses();
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function closeShipAddresses() {
+  state.shipPartnerId = null;
+  state.shipAddresses = [];
+  document.getElementById('tbody-ship-addr').innerHTML = '';
+  document.getElementById('card-ship-addr').style.display = 'none';
+  resetShipAddrForm();
+}
+
+async function renderShipAddresses() {
+  const tb = document.getElementById('tbody-ship-addr');
+  if (!state.shipPartnerId) { tb.innerHTML = ''; return; }
+  try {
+    const rows = await listShipAddresses(state.shipPartnerId);
+    state.shipAddresses = rows;
+    tb.innerHTML = rows.map(a => `
+      <tr data-ship-id="${a.id}">
+        <td data-label="Label">${esc(a.label)}</td>
+        <td data-label="Alamat">${shipAddrAlamatHtml(a)}</td>
+        <td data-label="Kontak">${esc(a.contact_person || '—')}</td>
+        <td data-label="Telepon">${esc(a.phone || '—')}</td>
+        <td data-label="Status">${shipAddrBadge(a)}</td>
+        <td data-label="Aksi">
+          <button class="btn btn-sm btn-ship-edit" data-id="${a.id}">Ubah</button>
+          <button class="btn btn-sm btn-ship-toggle" data-id="${a.id}" data-aktif="${a.is_active ? '0' : '1'}">${a.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+          ${state.role === 'superadmin'
+            ? `<button class="btn btn-sm btn-danger btn-ship-del" data-id="${a.id}" title="Hapus permanen (superadmin)">Hapus</button>`
+            : ''}
+        </td>
+      </tr>
+    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Belum ada lokasi pengiriman. Tambahkan di bawah (mis. gudang / pabrik tujuan).</td></tr>`;
+
+    tb.querySelectorAll('.btn-ship-edit').forEach(btn => {
+      btn.addEventListener('click', () => startEditShipAddress(Number(btn.dataset.id)));
+    });
+    tb.querySelectorAll('.btn-ship-toggle').forEach(btn => {
+      btn.addEventListener('click', () => toggleShipAddress(Number(btn.dataset.id), btn.dataset.aktif === '1'));
+    });
+    tb.querySelectorAll('.btn-ship-del').forEach(btn => {
+      btn.addEventListener('click', () => removeShipAddress(Number(btn.dataset.id)));
+    });
+  } catch (err) {
+    const belumAda = /does not exist|schema cache|Could not find the table/i.test(err.message || '');
+    tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#b91c1c;">${
+      belumAda
+        ? 'Tabel lokasi pengiriman belum ada. Jalankan <b>SQL/SQL-v11.93-partner-lokasi-pengiriman.sql</b> lebih dulu.'
+        : 'Gagal memuat lokasi pengiriman: ' + esc(err.message || err)}</td></tr>`;
+  }
+}
+
+function startEditShipAddress(id) {
+  const a = state.shipAddresses.find(x => Number(x.id) === id);
+  if (!a) { toast('Lokasi tidak ditemukan', true); return; }
+
+  const f = document.getElementById('form-ship-addr');
+  f.ship_id.value        = a.id;
+  f.label.value          = a.label || '';
+  f.contact_person.value = a.contact_person || '';
+  f.phone.value          = a.phone || '';
+  f.addr1.value          = a.addr1 || '';
+  f.addr2.value          = a.addr2 || '';
+  f.addr3.value          = a.addr3 || '';
+  f.note.value           = a.note || '';
+  f.is_default.checked   = !!a.is_default;
+  f.is_active.checked    = !!a.is_active;
+
+  state.editingShipAddrId = id;
+  document.getElementById('shipAddrSubmitBtn').textContent = 'Simpan Perubahan';
+  document.getElementById('shipAddrCancelBtn').style.display = 'inline-block';
+  f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  f.label.focus();
+}
+
+function resetShipAddrForm() {
+  state.editingShipAddrId = null;
+  const f = document.getElementById('form-ship-addr');
+  if (!f) return;
+  f.reset();
+  f.ship_id.value      = '';
+  f.is_default.checked = false;
+  f.is_active.checked  = true;
+  document.getElementById('shipAddrSubmitBtn').textContent = 'Tambah Lokasi';
+  document.getElementById('shipAddrCancelBtn').style.display = 'none';
+}
+
+async function onSubmitShipAddr(e) {
+  e.preventDefault();
+  const f = e.target;
+  if (!state.shipPartnerId) {
+    toast('Pilih partner dulu (tombol Lokasi di Daftar Partner)', true);
+    return;
+  }
+
+  const payload = {
+    label:          f.label.value,
+    contact_person: f.contact_person.value,
+    phone:          f.phone.value,
+    addr1:          f.addr1.value,
+    addr2:          f.addr2.value,
+    addr3:          f.addr3.value,
+    note:           f.note.value,
+    is_default:     f.is_default.checked,
+    is_active:      f.is_active.checked
+  };
+  if (!payload.label.trim()) {
+    toast('Label lokasi wajib diisi', true);
+    f.label.focus();
+    return;
+  }
+
+  const btn = f.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    if (state.editingShipAddrId) {
+      await updateShipAddress(state.editingShipAddrId, payload);
+      toast('Lokasi pengiriman diperbarui');
+    } else {
+      await createShipAddress(Object.assign({ partner_id: state.shipPartnerId }, payload));
+      toast('Lokasi pengiriman ditambahkan');
+    }
+    resetShipAddrForm();
+    await renderShipAddresses();
+  } catch (err) {
+    const msg = String(err.message || err);
+    const dup = err.code === '23505' || /duplicate key|23505/i.test(msg);
+    const belumAda = /does not exist|schema cache|Could not find the table/i.test(msg);
+    toast(dup
+      ? 'Label lokasi itu sudah dipakai partner ini. Pakai label lain, mis. "Lokasi 3 - ...".'
+      : belumAda
+        ? 'Tabel lokasi pengiriman belum ada. Jalankan SQL/SQL-v11.93-partner-lokasi-pengiriman.sql lebih dulu.'
+        : 'Gagal simpan lokasi pengiriman: ' + msg, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function toggleShipAddress(id, activate) {
+  const a = state.shipAddresses.find(x => Number(x.id) === id);
+  if (!a) return;
+  if (!activate && !confirm(`Nonaktifkan lokasi "${a.label}"?\n\n`
+    + 'Lokasi tidak muncul lagi di pilihan Sales Order baru, tetapi SO lama yang '
+    + 'memakainya tetap sah. Data lokasi tidak dihapus.')) return;
+  try {
+    await setShipAddressActive(id, activate);
+    toast(activate ? '✓ Lokasi pengiriman diaktifkan' : '✓ Lokasi pengiriman dinonaktifkan');
+    if (!activate && state.editingShipAddrId === id) resetShipAddrForm();
+    await renderShipAddresses();
+  } catch (err) {
+    toast('Gagal mengubah status lokasi: ' + (err.message || err), true);
+  }
+}
+
+async function removeShipAddress(id) {
+  const a = state.shipAddresses.find(x => Number(x.id) === id);
+  if (!a) return;
+  if (!confirm(`Hapus PERMANEN lokasi "${a.label}"?\n\n`
+    + 'Sebaiknya pakai "Nonaktifkan". Kalau dihapus, Sales Order yang memakai '
+    + 'lokasi ini kembali memakai alamat utama partner.')) return;
+  try {
+    await deleteShipAddress(id);
+    toast('Lokasi pengiriman dihapus');
+    if (state.editingShipAddrId === id) resetShipAddrForm();
+    await renderShipAddresses();
+  } catch (err) {
+    const msg = String(err.message || err);
+    toast(/row-level security|permission denied|violates row-level/i.test(msg)
+      ? 'Hanya superadmin yang boleh menghapus lokasi. Gunakan Nonaktifkan.'
+      : 'Gagal menghapus lokasi: ' + msg, true);
   }
 }
 
