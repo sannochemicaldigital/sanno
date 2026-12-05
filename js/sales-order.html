@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sales Order — Sanno Accounting</title>
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <h1>Sales Order</h1>
+      <button class="btn btn-danger" id="logoutBtn">Keluar</button>
+    </div>
+
+    <nav class="nav" id="mainNav"></nav>
+
+    <!-- FORM SO -->
+    <div class="card">
+      <h3 style="margin-top:0;font-size:16px;" id="formTitle">Sales Order Baru</h3>
+      <form id="form-so">
+        <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(150px,1fr));">
+          <div class="form-row">
+            <label>Tanggal SO</label>
+            <input type="date" name="so_date" required>
+          </div>
+          <div class="form-row">
+            <label>Pelanggan</label>
+            <select name="partner_id" id="partnerSelect" required>
+              <option value="">— pilih pelanggan —</option>
+            </select>
+            <!-- v11.90 — tambah pelanggan tanpa membuka Master
+                 (admin/superadmin/finance/supervisor; js/partner-quick-add.js) -->
+            <button type="button" class="btn btn-secondary" id="addPartnerBtn"
+                    style="display:none;margin-top:6px;padding:6px 10px;font-size:12px;">+ Pelanggan Baru</button>
+          </div>
+          <div class="form-row">
+            <label>Jatuh Tempo</label>
+            <select name="payment_terms_days" required>
+              <option value="0">Cash / COD (0 hari)</option>
+              <option value="7">7 hari</option>
+              <option value="14">14 hari</option>
+              <option value="30" selected>30 hari (default)</option>
+              <option value="45">45 hari</option>
+              <option value="60">60 hari</option>
+              <option value="90">90 hari</option>
+            </select>
+          </div>
+          <div class="form-row" style="grid-column: span 2;">
+            <label>Deskripsi</label>
+            <input name="description" placeholder="Catatan SO">
+          </div>
+          <!-- v11.93.1 — LOKASI PENGIRIMAN (tabel partner_ship_addresses).
+               Hanya tampil kalau pelanggan punya lokasi kirim aktif; kalau
+               tidak, SO memakai alamat utama partner seperti sebelumnya.
+               Isinya diisi renderShipAddrSelect() di js/sales-order-page.js,
+               disimpan lewat RPC set_so_ship_address saat Simpan Draft. -->
+          <div class="form-row" id="shipAddrRow" style="grid-column: span 2;display:none;">
+            <label>Lokasi pengiriman</label>
+            <select name="ship_addr_id" id="soShipAddr">
+              <option value="">Alamat utama partner (tanpa lokasi khusus)</option>
+            </select>
+            <div id="soShipAddrNote" style="font-size:11px;color:#6b7280;margin-top:4px;"></div>
+          </div>
+        </div>
+
+        <!-- v11.92 — pratinjau data pelanggan yang akan tercetak di Invoice & DO
+             (nama lengkap + 3 baris alamat + contact person). Diisi oleh
+             renderPartnerPreview() di js/sales-order-page.js. -->
+        <div id="partnerPreview" class="partner-preview" hidden></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+          <label style="font-size:13px;font-weight:500;">Baris Item</label>
+          <button type="button" class="btn btn-secondary" id="addLineBtn">+ Tambah Item</button>
+        </div>
+        <div style="font-size:11px;color:#6b7280;margin-top:4px;">
+          Harga diisi sesuai <b>satuan</b> yang dipilih di baris itu (kg/liter atau Drum).
+          Kalau menjual per kg/liter, jumlah drum tetap dihitung otomatis di bawah pilihan satuan.
+        </div>
+
+        <!-- Tabel baris item -->
+        <div class="table-wrap" style="margin-top:8px;">
+          <table class="so-line-table">
+            <colgroup>
+              <col style="width:22%;">   <!-- Item -->
+              <col style="width:96px;">  <!-- Satuan jual (v11.88) -->
+              <col style="width:72px;">  <!-- Qty -->
+              <col style="width:10%;">   <!-- Harga PL -->
+              <col style="width:11%;">   <!-- Harga Diajukan -->
+              <col style="width:64px;">  <!-- Diskon % (fixed sempit) -->
+              <col style="width:10%;">   <!-- Harga Efektif -->
+              <col style="width:9%;">    <!-- Status -->
+              <col>                       <!-- Alasan Override (sisa) -->
+              <col style="width:36px;">  <!-- Hapus -->
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Satuan</th>
+                <th class="num">Qty</th>
+                <th class="num">Harga PL</th>
+                <th class="num">Harga Diajukan</th>
+                <th class="num">Diskon %</th>
+                <th class="num">Harga Efektif</th>
+                <th>Status</th>
+                <th>Alasan Override</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="soLines">
+              <!-- v11.91 — data-label = judul kolom yang tampil di HP
+                   (<=640px, <thead> disembunyikan oleh css/style.css). -->
+              <tr class="so-line-placeholder">
+                <td data-label="Item"><select disabled><option>— pilih item —</option></select>
+                  <div class="line-display-preview">Cetak: —</div></td>
+                <td data-label="Satuan"><select disabled><option>—</option></select>
+                  <div class="line-pack-hint">—</div></td>
+                <td class="num" data-label="Qty"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
+                <td class="num" data-label="Harga PL"><input type="text" disabled class="pl-readonly" placeholder="—"></td>
+                <td class="num" data-label="Harga Diajukan"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
+                <td class="num" data-label="Diskon %"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
+                <td class="num" data-label="Harga Efektif"><input type="text" disabled class="line-eff" placeholder="0"></td>
+                <td data-label="Status"><span class="so-badge ok">Sesuai</span></td>
+                <td data-label="Alasan Override"><input type="text" disabled class="line-override-reason" placeholder="—"></td>
+                <td data-label="Hapus"><button type="button" class="line-remove" disabled>×</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="journal-summary" style="margin-top:12px;">
+          <div>Total: <span id="totalAmount">Rp 0</span></div>
+          <div id="ppnInfo" style="font-size:13px;color:#6b7280;"></div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary" id="saveBtn">Simpan Draft</button>
+          <button type="button" class="btn btn-secondary" id="cancelBtn" style="display:none;">Batal Edit</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- v11.88 — Panel "Kelola Pelanggan & Relasi Sales" DIHAPUS dari halaman
+         Sales Order karena fiturnya sudah ada di Pengaturan → tab
+         "Sales ↔ Pelanggan" (settings.html). Relasi sales↔pelanggan tetap
+         dipakai untuk membatasi dropdown pelanggan milik role sales. -->
+
+    <!-- DAFTAR SO -->
+    <div class="card">
+      <h3 style="margin-top:0;font-size:16px;">Daftar Sales Order</h3>
+      <div id="soList"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- CSS tambahan untuk baris item SO -->
+  <style>
+    .so-line-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+    .so-line-table th,
+    .so-line-table td {
+      padding: 6px 4px;
+      font-size: 12px;
+      vertical-align: middle;
+    }
+    .so-line-table th {
+      text-align: left;
+      font-size: 11px;
+      color: #6b7280;
+      font-weight: 600;
+      border-bottom: 1px solid #e5e7eb;
+      white-space: nowrap;
+    }
+    .so-line-table th.num { text-align: right; }
+    .so-line-table td.num { text-align: right; }
+    .so-line-table input,
+    .so-line-table select {
+      width: 100%;
+      padding: 5px 6px;
+      border: 1px solid #d0d5dd;
+      border-radius: 5px;
+      font-size: 12px;
+      box-sizing: border-box;
+    }
+    .so-line-table input.pl-readonly,
+    .so-line-table input.line-eff {
+      background: #f9fafb;
+      color: #374151;
+      text-align: right;
+      font-family: "Courier New", monospace;
+    }
+    .so-line-table input.line-eff {
+      font-weight: 600;
+    }
+    .so-line-table .line-remove {
+      background: #fee2e2;
+      color: #991b1b;
+      border: none;
+      border-radius: 5px;
+      width: 26px;
+      height: 26px;
+      font-size: 14px;
+      cursor: pointer;
+      font-weight: 700;
+      padding: 0;
+    }
+    .so-line-table .line-remove:hover { background: #fecaca; }
+    .so-badge {
+      display: inline-block;
+      padding: 3px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .so-badge.ok      { background: #d1fae5; color: #065f46; }
+    .so-badge.pending { background: #fef3c7; color: #92400e; }
+    .so-badge.no-pl   { background: #fee2e2; color: #991b1b; }
+    .so-line-table input.line-override-reason {
+      font-size: 12px;
+    }
+    .so-line-table input.line-override-reason[disabled] {
+      background: #f9fafb;
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+        .so-line-table .so-line-placeholder td {
+      padding: 6px 4px;
+    }
+    .so-line-table .so-line-placeholder input,
+    .so-line-table .so-line-placeholder select {
+      background: #f9fafb;
+      opacity: 0.7;
+    }
+    /* v11.88 — nama yang akan tercetak + hitungan kemasan per baris */
+    .so-line-table .line-display-preview {
+      margin-top: 3px;
+      font-size: 11px;
+      line-height: 1.35;
+      color: #4b5563;
+      word-break: break-word;
+    }
+    .so-line-table .line-display-preview.is-alias { color: #075985; }
+    .so-line-table .line-pack-hint {
+      margin-top: 3px;
+      font-size: 10px;
+      line-height: 1.3;
+      color: #6b7280;
+      word-break: break-word;
+    }
+    .so-line-table .line-pack-hint.is-empty { color: #9ca3af; }
+    .so-line-table .line-pack-hint b { color: #374151; }
+
+    /* v11.91 — LAYAR HP (<=640px).
+       Di lebar ini css/style.css baris 217-226 mengubah SEMUA tabel jadi kartu
+       dan menyembunyikan <thead>, sehingga judul kolom hilang. Karena itu tiap
+       <td> di tabel ini membawa data-label (lihat addLine() di
+       js/sales-order-page.js + baris placeholder di atas) — pola yang sama
+       dengan daftar invoice historis di piutang.html. Aturan di bawah hanya
+       merapikan tata letak kartunya. */
+    @media (max-width: 640px) {
+      .so-line-table { table-layout: auto; }
+      .so-line-table colgroup { display: none; }   /* lebar kolom tetap tidak dipakai */
+      /* Form header: satu kolom di HP. Baris Deskripsi memakai
+         style="grid-column: span 2" yang bisa memaksa lebar melebihi layar
+         (grid auto-fit jadi 1 kolom di HP) dan memunculkan gulir horizontal. */
+      #form-so .grid { grid-template-columns: 1fr !important; }
+      #form-so .grid > .form-row { grid-column: auto !important; }
+      .so-line-table tr { padding: 10px 12px; }
+      .so-line-table td {
+        flex-wrap: wrap;            /* field panjang turun ke baris berikutnya */
+        align-items: center;
+        gap: 8px;
+        padding: 5px 0;
+        font-size: 13px;
+      }
+      .so-line-table td::before { flex: 0 0 auto; min-width: 92px; }
+      .so-line-table td > input,
+      .so-line-table td > select { flex: 1 1 0; min-width: 0; font-size: 13px; padding: 7px 8px; }
+      /* Keterangan "Cetak:" dan hitungan kemasan: satu baris penuh di bawah field */
+      .so-line-table .line-display-preview,
+      .so-line-table .line-pack-hint {
+        flex: 1 0 100%; margin-top: 0; text-align: left;
+      }
+      .so-line-table .so-badge { margin-left: auto; }
+      .so-line-table .line-remove { width: 34px; height: 34px; margin-left: auto; }
+    }
+  </style>
+
+  <script type="module" src="./js/sales-order-page.js?v=11.93.1"></script>
+</body>
+</html>
