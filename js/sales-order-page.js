@@ -12,9 +12,13 @@ import { listItems } from './items.js';
 import { listSalesPartnerLinks } from './sales-partners.js';
 import {
   createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem,
-  setSOShipAddress,        // v11.93.1 — pilih lokasi pengiriman (RPC)
   listItemsForSODropdown   // daftar alias (nama dagang terdaftar) per item
 } from './sales-order.js';
+// v11.94.2 — setSOShipAddress TIDAK diimpor statis. Kalau js/sales-order.js di
+// server masih versi lama (belum punya fungsi itu), import statis membuat
+// SELURUH halaman mati: "does not provide an export named 'setSOShipAddress'".
+// Sekarang fungsi itu diimpor dinamis saat dipakai (lihat simpanLokasiKirim),
+// jadi halaman SO + simpan draft tetap jalan walau file data layer ketinggalan.
 import { supabase } from './supabase-client.js';
 // v11.90 — form mini "Tambah Pelanggan Baru" (supervisor & admin/superadmin;
 // role sales TIDAK melihatnya karena belum diizinkan menambah partner).
@@ -44,7 +48,9 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // daftar pelanggan ratusan baris sulit dicari dengan scroll. Kotak cari
 // menyaring opsi dropdown (kode / nama / nama di dokumen / telepon), Enter
 // memilih kalau hasilnya tepat satu. Nilai form tetap dari <select>.
-const BUILD = 'v11.94.1';
+// v11.94.2 — setSOShipAddress diimpor DINAMIS (bukan statis) supaya halaman SO
+// tidak mati kalau js/sales-order.js di server masih versi lama.
+const BUILD = 'v11.94.2';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -506,9 +512,16 @@ function updateShipAddrNote() {
 // v11.93.1 — pembungkus RPC lokasi kirim. Kegagalan di sini TIDAK boleh
 // membatalkan SO yang sudah tersimpan (draft tetap ada; hanya catatan lokasi
 // kirimnya belum tersimpan). Pesan dari RPC sudah Bahasa Indonesia.
+// v11.94.2 — fungsi data layer diambil lewat import dinamis + dicek dulu, supaya
+// halaman tetap hidup kalau js/sales-order.js di server belum versi v11.93.1.
 async function simpanLokasiKirim(soId, shipAddrId) {
   try {
-    await setSOShipAddress(soId, shipAddrId);
+    const mod = await import('./sales-order.js');
+    if (typeof mod.setSOShipAddress !== 'function') {
+      throw new Error('js/sales-order.js di server masih versi lama '
+        + '(belum ada setSOShipAddress). Deploy ulang file js/sales-order.js.');
+    }
+    await mod.setSOShipAddress(soId, shipAddrId);
     return true;
   } catch (err) {
     toast('SO tersimpan, tetapi lokasi pengiriman gagal disimpan: '

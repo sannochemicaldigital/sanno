@@ -158,6 +158,23 @@ export async function voidSO(soId, reason) {
 }
 
 // ============================================================
+// LOKASI PENGIRIMAN SO (v11.93)
+// ============================================================
+// sales_orders.ship_addr_id HANYA diubah lewat RPC supaya aturan bisnis
+// ditegakkan di server: SO harus draft, role sales hanya SO milik sendiri,
+// periode SO tidak terkunci, dan lokasi wajib milik pelanggan SO + masih
+// aktif (lihat SQL/SQL-v11.93-partner-lokasi-pengiriman.sql BAGIAN 3).
+// shipAddrId = null berarti SO kembali memakai alamat utama partner.
+export async function setSOShipAddress(soId, shipAddrId) {
+  const kosong = shipAddrId === null || shipAddrId === undefined || shipAddrId === '';
+  const { error } = await supabase.rpc('set_so_ship_address', {
+    p_so_id: Number(soId),
+    p_ship_addr_id: kosong ? null : Number(shipAddrId)
+  });
+  if (error) throw error;
+}
+
+// ============================================================
 // PRICE LIST HELPER
 // ============================================================
 export async function getPriceForItem(itemId) {

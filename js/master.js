@@ -101,12 +101,19 @@ const canEdit = () =>
   document.getElementById('itemCancelBtn').addEventListener('click', cancelEditItem);
 
   // v11.93 — kartu "Lokasi Pengiriman" partner (satu customer, banyak alamat kirim)
-  document.getElementById('form-ship-addr').addEventListener('submit', onSubmitShipAddr);
-  document.getElementById('shipAddrCancelBtn').addEventListener('click', () => {
-    resetShipAddrForm();
-    toast('Edit lokasi dibatalkan');
-  });
-  document.getElementById('shipAddrCloseBtn').addEventListener('click', closeShipAddresses);
+  // Elemennya bisa belum ada kalau master.html masih versi lama (cache browser),
+  // jadi semua dipasang dengan penjaga supaya halaman tidak ikut rusak.
+  const shipForm = document.getElementById('form-ship-addr');
+  if (shipForm) shipForm.addEventListener('submit', onSubmitShipAddr);
+  const shipCancelBtn = document.getElementById('shipAddrCancelBtn');
+  if (shipCancelBtn) {
+    shipCancelBtn.addEventListener('click', () => {
+      resetShipAddrForm();
+      toast('Edit lokasi dibatalkan');
+    });
+  }
+  const shipCloseBtn = document.getElementById('shipAddrCloseBtn');
+  if (shipCloseBtn) shipCloseBtn.addEventListener('click', closeShipAddresses);
 
   // Auto-format kode akun saat blur (ketik 11140 -> 1-1140)
   document.getElementById('form-account').code.addEventListener('blur', (e) => {
