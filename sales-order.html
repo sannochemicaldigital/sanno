@@ -50,6 +50,18 @@
             <label>Deskripsi</label>
             <input name="description" placeholder="Catatan SO">
           </div>
+          <!-- v11.93.1 — LOKASI PENGIRIMAN (tabel partner_ship_addresses).
+               Hanya tampil kalau pelanggan punya lokasi kirim aktif; kalau
+               tidak, SO memakai alamat utama partner seperti sebelumnya.
+               Isinya diisi renderShipAddrSelect() di js/sales-order-page.js,
+               disimpan lewat RPC set_so_ship_address saat Simpan Draft. -->
+          <div class="form-row" id="shipAddrRow" style="grid-column: span 2;display:none;">
+            <label>Lokasi pengiriman</label>
+            <select name="ship_addr_id" id="soShipAddr">
+              <option value="">Alamat utama partner (tanpa lokasi khusus)</option>
+            </select>
+            <div id="soShipAddrNote" style="font-size:11px;color:#6b7280;margin-top:4px;"></div>
+          </div>
         </div>
 
         <!-- v11.92 — pratinjau data pelanggan yang akan tercetak di Invoice & DO
@@ -279,6 +291,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.92.3"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.93.1"></script>
 </body>
 </html>
