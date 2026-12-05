@@ -108,6 +108,52 @@
           </table>
         </div>
       </div>
+      <!-- v11.93 — LOKASI PENGIRIMAN (satu partner, banyak alamat kirim).
+           Kartu ini tersembunyi sampai tombol "Lokasi" pada Daftar Partner
+           diklik. Alamat utama/penagihan tetap di form Partner di atas; di
+           sini hanya alamat KIRIM yang dipilih di Sales Order & cetakan DO. -->
+      <div class="card" id="card-ship-addr" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;" id="shipAddrTitle">Lokasi Pengiriman</h3>
+          <button type="button" class="btn btn-sm" id="shipAddrCloseBtn">Tutup</button>
+        </div>
+        <p style="font-size:12px;color:#6b7280;margin:8px 0 10px;">
+          Satu pelanggan boleh punya beberapa lokasi pengiriman. Lokasi bertanda
+          <b>Utama</b> otomatis terpilih saat membuat Sales Order.
+        </p>
+        <div id="shipAddrMainAddress" style="font-size:12px;color:#374151;background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-bottom:10px;"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Label</th><th>Alamat</th><th>Kontak</th><th>Telepon</th><th>Status</th><th>Aksi</th></tr></thead>
+            <tbody id="tbody-ship-addr"></tbody>
+          </table>
+        </div>
+        <form id="form-ship-addr" style="margin-top:12px;">
+          <input type="hidden" name="ship_id">
+          <div class="grid">
+            <div class="form-row"><label>Label lokasi</label><input name="label" style="width:30ch" maxlength="80" placeholder="mis. Lokasi 1 - Central Bitung" required></div>
+            <div class="form-row"><label>Kontak person</label><input name="contact_person" style="width:23ch" maxlength="100" placeholder="Opsional"></div>
+            <div class="form-row"><label>Telepon</label><input name="phone" style="width:20ch" placeholder="08xx"></div>
+            <div class="form-row"><label>Alamat baris 1</label><input name="addr1" style="width:43ch" placeholder="mis. Pergudangan Central Bitung Blok D No. 8"></div>
+            <div class="form-row"><label>Alamat baris 2</label><input name="addr2" style="width:43ch" placeholder="mis. Curug / Tangerang"></div>
+            <div class="form-row"><label>Alamat baris 3</label><input name="addr3" style="width:43ch" placeholder="Opsional"></div>
+            <div class="form-row"><label>Catatan</label><input name="note" style="width:43ch" maxlength="200" placeholder="Opsional, mis. nama gudang / jam bongkar"></div>
+            <div class="form-row">
+              <label>Status lokasi</label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#374151;font-weight:600;">
+                <input type="checkbox" name="is_default" style="width:auto;"> Lokasi utama (otomatis dipilih di SO)
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#374151;font-weight:600;margin-top:6px;">
+                <input type="checkbox" name="is_active" checked style="width:auto;"> Aktif (bisa dipilih di SO)
+              </label>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="shipAddrSubmitBtn">Tambah Lokasi</button>
+            <button type="button" class="btn" id="shipAddrCancelBtn" style="display:none;">Batal Edit</button>
+          </div>
+        </form>
+      </div>
     </section>
 
     <section id="tab-item" class="tab-panel" style="display:none;">
@@ -146,6 +192,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.92.4"></script>
+  <script type="module" src="./js/master.js?v=11.93.1"></script>
 </body>
 </html>
