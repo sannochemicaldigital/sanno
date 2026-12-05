@@ -2,7 +2,9 @@
 import { requireAuth, logout, getCurrentRole, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
-import { listPartners } from './partners.js?v=11.80.1';
+// v11.93.1 — data layer partner juga dipakai untuk daftar LOKASI PENGIRIMAN
+// (partner_ship_addresses); versi impor disamakan dengan js/master.js.
+import { listPartners, listShipAddresses } from './partners.js?v=11.93.1';
 import { listItems } from './items.js';
 // v11.88 — panel "Kelola Pelanggan & Relasi Sales" sudah pindah ke
 // Pengaturan → tab "Sales ↔ Pelanggan"; di halaman ini hanya dipakai untuk
@@ -10,6 +12,7 @@ import { listItems } from './items.js';
 import { listSalesPartnerLinks } from './sales-partners.js';
 import {
   createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem,
+  setSOShipAddress,        // v11.93.1 — pilih lokasi pengiriman (RPC)
   listItemsForSODropdown   // daftar alias (nama dagang terdaftar) per item
 } from './sales-order.js';
 import { supabase } from './supabase-client.js';
@@ -33,7 +36,15 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // v11.92.3 — pratinjau memakai NAMA CETAK (partners.legal_name) dan menyebut
 // nama pendek yang dipakai dropdown kalau keduanya berbeda; modal pelanggan
 // cepat ikut memuat field "Nama di dokumen".
-const BUILD = 'v11.92.3';
+// v11.93.1 — form SO punya dropdown LOKASI PENGIRIMAN (satu pelanggan boleh
+// punya banyak alamat kirim, mis. PT. SURYA SUPERPLAST SAKTI = C024 dengan
+// "Lokasi 1 - Central Bitung" & "Lokasi 2 - Mekar Jaya"). Disimpan lewat RPC
+// set_so_ship_address setelah draft tersimpan; kosong = alamat utama partner.
+// v11.94.1 — dropdown pelanggan kini punya KOTAK CARI (#partnerSearch):
+// daftar pelanggan ratusan baris sulit dicari dengan scroll. Kotak cari
+// menyaring opsi dropdown (kode / nama / nama di dokumen / telepon), Enter
+// memilih kalau hasilnya tepat satu. Nilai form tetap dari <select>.
+const BUILD = 'v11.94.1';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -44,6 +55,9 @@ const state = {
   partners: [],
   partnersById: {},         // v11.92 — untuk pratinjau data cetak pelanggan
   previewPartner: null,     // v11.92 — pelanggan draft lama di luar relasi sales
+  shipAddresses: [],        // v11.93.1 — lokasi kirim pelanggan yang dipilih
+  shipAddrPartnerId: null,  // v11.93.1 — pemilik daftar shipAddresses di atas
+  shipAddrOriginal: null,   // v11.93.1 — ship_addr_id SO saat dibuka (Ubah)
   items: [],
   itemsById: {},
   itemOptions: [],          // opsi nama (flat) per item: nama asli + alias
@@ -258,10 +272,16 @@ function updatePackHint(tr) {
       role: state.role,
       onToast: (msg) => toast(msg),
       onCreated: async (p) => {
+        // v11.94.1 — kosongkan kotak cari dulu supaya pelanggan baru (yang
+        // mungkin tidak cocok kata kunci terakhir) tetap muncul di dropdown.
+        clearPartnerSearch(true);
         await loadMaster();                    // dropdown memuat pelanggan baru
         const sel = document.getElementById('partnerSelect');
         if (sel) sel.value = String(p.id);     // langsung terpilih
         renderPartnerPreview();                // v11.92 — pratinjau data cetak
+        // v11.93.1 — pelanggan baru pasti belum punya lokasi kirim; dropdown
+        // di-reset supaya tidak membawa pilihan milik pelanggan sebelumnya.
+        await renderShipAddrSelect(p.id, null);
       }
     });
 
@@ -269,6 +289,15 @@ function updatePackHint(tr) {
     document.getElementById('addLineBtn').addEventListener('click', () => addLine());
     document.getElementById('cancelBtn').addEventListener('click', resetForm);
     document.getElementById('form-so').addEventListener('submit', onSubmit);
+    // v11.93.1 — ganti lokasi kirim: catatan alamat + pratinjau ikut berubah.
+    // Dipasang dengan penjaga supaya halaman lama (cache) tidak ikut rusak.
+    const shipSelEl = document.getElementById('soShipAddr');
+    if (shipSelEl) {
+      shipSelEl.addEventListener('change', () => {
+        updateShipAddrNote();
+        renderPartnerPreview();
+      });
+    }
     addLine();
   }
 
@@ -310,19 +339,32 @@ async function loadMaster() {
 
   // v11.77 — partner type 'both' (customer & vendor) ikut tampil; diberi tanda
   // supaya user tahu partner itu juga terdaftar sebagai vendor.
+  // v11.94.1 — opsi dropdown dibangun lewat renderPartnerOptions() supaya kotak
+  // cari (#partnerSearch) bisa menyaring daftar tanpa menghapus pilihan aktif.
+  // Kata kunci yang sedang diketik dipertahankan saat daftar dimuat ulang.
   const sel = document.getElementById('partnerSelect');
-  sel.innerHTML = '<option value="">— pilih pelanggan —</option>' +
-    visiblePartners.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
+  const searchEl = document.getElementById('partnerSearch');
+  renderPartnerOptions(searchEl ? searchEl.value : '');
+  bindPartnerSearch();
 
   // v11.92 — dropdown sengaja memakai label pendek (kode — nama). Data yang
   // DICETAK (nama lengkap + 3 baris alamat + contact person) ditampilkan di
   // panel pratinjau di bawah dropdown supaya operator bisa memastikannya
   // sebelum menyimpan SO.
-  if (!sel.dataset.previewBound) {
-    sel.addEventListener('change', renderPartnerPreview);
+  if (sel && !sel.dataset.previewBound) {
+    // v11.93.1 — ganti pelanggan harus ikut memuat ulang daftar lokasi kirim.
+    sel.addEventListener('change', onPartnerChange);
     sel.dataset.previewBound = '1';
   }
   renderPartnerPreview();
+}
+
+// v11.93.1 — pelanggan diganti lewat dropdown:
+// pratinjau data cetak diperbarui, lalu dropdown LOKASI PENGIRIMAN diisi ulang
+// dari partner_ship_addresses milik pelanggan baru (pilihan lama dibuang).
+async function onPartnerChange() {
+  renderPartnerPreview();
+  await renderShipAddrSelect(document.getElementById('partnerSelect').value, null);
 }
 
 // Pratinjau data pelanggan yang akan tercetak di Invoice & DO.
@@ -338,15 +380,28 @@ function renderPartnerPreview() {
     box.innerHTML = ''; box.hidden = true; return;
   }
 
-  const lines = [p.address, p.address2, p.address3]
+  // v11.93.1 — kalau LOKASI PENGIRIMAN dipilih, alamat lokasi itulah yang
+  // dicetak di DO/Invoice (bukan alamat utama partner). Pilihan hanya dipakai
+  // kalau daftar lokasi yang dimuat memang milik pelanggan ini.
+  const shipSel = document.getElementById('soShipAddr');
+  const ship = (shipSel && state.shipAddrPartnerId
+      && String(state.shipAddrPartnerId) === String(p.id))
+    ? state.shipAddresses.find(a => String(a.id) === String(shipSel.value))
+    : null;
+
+  const sumberAlamat = ship
+    ? [ship.addr1, ship.addr2, ship.addr3]
+    : [p.address, p.address2, p.address3];
+  const lines = sumberAlamat
     .map(v => String(v ?? '').trim())
     .filter(Boolean);
-  const cp    = String(p.contact_person ?? '').trim();
-  const phone = String(p.phone ?? '').trim();
+  const cp    = String((ship ? ship.contact_person : p.contact_person) ?? '').trim();
+  const phone = String((ship ? ship.phone : p.phone) ?? '').trim();
 
   const rincian = [];
   const namaCetak = String(p.legal_name ?? '').trim() || String(p.name ?? '').trim();
   const namaPendek = String(p.name ?? '').trim();
+  if (ship) rincian.push('Lokasi kirim: ' + esc(ship.label));
   lines.forEach(l => rincian.push(esc(l)));
   if (cp)    rincian.push('Up: ' + esc(cp));
   if (phone) rincian.push('Telp: ' + esc(phone));
@@ -363,12 +418,238 @@ function renderPartnerPreview() {
   box.hidden = false;
 }
 
+// ============================================================
+// LOKASI PENGIRIMAN (v11.93.1)
+// ============================================================
+// Diisi tiap pelanggan dipilih / draft dibuka. Sumber: partner_ship_addresses
+// (SQL-v11.93 BAGIAN 1) lewat listShipAddresses(partnerId, {activeOnly:true}).
+// Pelanggan tanpa lokasi -> baris disembunyikan dan SO memakai alamat utama
+// partner, sama seperti sebelum fitur ini ada (tidak ada perubahan perilaku).
+async function renderShipAddrSelect(partnerId, selectedId = null) {
+  const row  = document.getElementById('shipAddrRow');
+  const sel  = document.getElementById('soShipAddr');
+  const note = document.getElementById('soShipAddrNote');
+  if (!row || !sel) return;
+
+  state.shipAddrPartnerId = partnerId ? Number(partnerId) : null;
+  state.shipAddresses = [];
+
+  const kosong = () => {
+    sel.innerHTML = '<option value="">Alamat utama partner (tanpa lokasi khusus)</option>';
+    row.style.display = 'none';
+    if (note) note.textContent = '';
+  };
+
+  if (!partnerId) { kosong(); renderPartnerPreview(); return; }
+
+  let rows = [];
+  try {
+    rows = await listShipAddresses(partnerId, { activeOnly: true });
+  } catch (err) {
+    // Tabel lokasi belum siap (SQL-v11.93 BAGIAN 1 belum dijalankan) atau RLS
+    // menolak: jangan gagalkan pembuatan SO, cukup pakai alamat utama partner.
+    console.warn('[sales-order-page] gagal memuat lokasi pengiriman:', err?.message || err);
+    kosong();
+    renderPartnerPreview();
+    return;
+  }
+
+  state.shipAddresses = rows;
+  if (!rows.length) { kosong(); renderPartnerPreview(); return; }
+
+  sel.innerHTML = '<option value="">Alamat utama partner (tanpa lokasi khusus)</option>' +
+    rows.map(a => `<option value="${a.id}">${shipAddrOptionLabel(a)}</option>`).join('');
+  row.style.display = '';
+
+  // Urutan pilihan: lokasi tersimpan (mode Ubah) -> lokasi bertanda Utama.
+  const def = rows.find(a => a.is_default);
+  let want = (selectedId !== null && selectedId !== undefined && selectedId !== '')
+    ? String(selectedId)
+    : (def ? String(def.id) : '');
+  if (![...sel.options].some(o => o.value === want)) want = '';
+  sel.value = want;
+
+  updateShipAddrNote();
+  renderPartnerPreview();
+}
+
+// Label ringkas di dropdown. Tanda "(utama)" membantu operator melihat lokasi
+// yang otomatis dipakai kalau SO tidak memilih apa pun.
+function shipAddrOptionLabel(a) {
+  const base = esc(a.label || `Lokasi #${a.id}`);
+  return a.is_default ? base + ' (utama)' : base;
+}
+
+// Keterangan di bawah dropdown: alamat lengkap lokasi yang sedang dipilih,
+// supaya operator tidak perlu membuka Master untuk memastikan tujuan kirim.
+function updateShipAddrNote() {
+  const sel  = document.getElementById('soShipAddr');
+  const note = document.getElementById('soShipAddrNote');
+  if (!sel || !note) return;
+
+  const a = state.shipAddresses.find(x => String(x.id) === String(sel.value));
+  if (!a) {
+    note.textContent = state.shipAddresses.length
+      ? 'Barang dikirim ke alamat utama/penagihan partner (lihat pratinjau di bawah).'
+      : '';
+    return;
+  }
+  const alamat = [a.addr1, a.addr2, a.addr3]
+    .map(v => String(v ?? '').trim()).filter(Boolean).join(' • ');
+  const cp = String(a.contact_person ?? '').trim();
+  const ph = String(a.phone ?? '').trim();
+  note.textContent = 'Kirim ke: ' + (alamat || '(alamat lokasi belum diisi)')
+    + (cp ? ' — Up: ' + cp : '')
+    + (ph ? ' — Telp: ' + ph : '');
+}
+
+// v11.93.1 — pembungkus RPC lokasi kirim. Kegagalan di sini TIDAK boleh
+// membatalkan SO yang sudah tersimpan (draft tetap ada; hanya catatan lokasi
+// kirimnya belum tersimpan). Pesan dari RPC sudah Bahasa Indonesia.
+async function simpanLokasiKirim(soId, shipAddrId) {
+  try {
+    await setSOShipAddress(soId, shipAddrId);
+    return true;
+  } catch (err) {
+    toast('SO tersimpan, tetapi lokasi pengiriman gagal disimpan: '
+      + (err?.message || err), true);
+    return false;
+  }
+}
+
 // Label partner dipakai dropdown pelanggan di form SO.
 // Partner lama `code`-nya NULL → tampilkan nama saja (tanpa " — " menggantung).
 function partnerLabel(p) {
   const base = esc(p.code ? `${p.code} — ${p.name}` : p.name);
   const tanda = p.type === 'both' ? ' (customer &amp; vendor)' : '';
   return base + tanda;
+}
+
+// ============================================================
+// v11.94.1 — PENCARIAN PELANGGAN
+// Dropdown pelanggan berisi ratusan baris sehingga sulit dicari dengan scroll.
+// Solusi: kotak cari #partnerSearch MENYARING opsi <select> (bukan membuat
+// dropdown baru), jadi nilai form, atribut `required`, dan kode simpan tidak
+// berubah sama sekali.
+// ============================================================
+
+// Normalisasi untuk pencarian: huruf kecil + buang aksen, supaya
+// "SURYA" / "surya" / "Súrya" sama-sama cocok.
+function normalizeSearch(s) {
+  return String(s ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+// Satu pelanggan cocok kalau SEMUA kata kunci muncul di kode/nama/nama dokumen/
+// telepon. Jadi "surya bitung" hanya menampilkan pelanggan yang cocok keduanya.
+function partnerMatchesQuery(p, qWords) {
+  if (!qWords.length) return true;
+  const hay = normalizeSearch([p.code, p.name, p.legal_name, p.phone].filter(Boolean).join(' '));
+  return qWords.every(w => hay.includes(w));
+}
+
+function partnerSearchWords(query) {
+  return normalizeSearch(query).split(/\s+/).filter(Boolean);
+}
+
+// Pelanggan yang lolos kata kunci saat ini (dipakai juga oleh tombol Enter).
+function filterPartners(query) {
+  const qWords = partnerSearchWords(query);
+  return state.partners.filter(p => partnerMatchesQuery(p, qWords));
+}
+
+function syncPartnerSearchClear() {
+  const input = document.getElementById('partnerSearch');
+  const btn = document.getElementById('partnerSearchClear');
+  if (!input || !btn) return;
+  btn.style.display = input.value ? 'block' : 'none';
+}
+
+// Bangun ulang opsi <select> sesuai kata kunci. Pilihan yang sedang aktif
+// SELALU dipertahankan walau tidak cocok kata kunci, supaya pelanggan pada
+// draft yang sedang diedit tidak hilang diam-diam.
+function renderPartnerOptions(query = '') {
+  const sel = document.getElementById('partnerSelect');
+  if (!sel) return;
+
+  const current = sel.value;
+  const list = filterPartners(query);
+
+  let html = '<option value="">— pilih pelanggan —</option>';
+  if (current && !list.some(p => String(p.id) === current)) {
+    const cur = state.partnersById[current];
+    if (cur) html += `<option value="${cur.id}">${partnerLabel(cur)} • terpilih</option>`;
+  }
+  html += list.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
+  sel.innerHTML = html;
+  sel.value = current;   // pertahankan pilihan lama kalau opsinya masih ada
+
+  const info = document.getElementById('partnerSearchInfo');
+  if (info) {
+    const total = state.partners.length;
+    if (!partnerSearchWords(query).length) {
+      info.textContent = total
+        ? `${total} pelanggan — ketik untuk menyaring`
+        : 'Belum ada pelanggan yang bisa dipilih.';
+    } else if (!list.length) {
+      info.innerHTML = `Tidak ada pelanggan cocok dengan “${esc(query.trim())}”.`;
+    } else if (list.length === 1) {
+      info.innerHTML = `1 pelanggan cocok — tekan <b>Enter</b> untuk memilih.`;
+    } else {
+      info.textContent = `${list.length} dari ${total} pelanggan cocok`;
+    }
+  }
+  syncPartnerSearchClear();
+}
+
+// Kosongkan kotak cari + tampilkan lagi seluruh daftar pelanggan.
+// Param `resetSelection = true` juga mengosongkan pilihan pelanggan (dipakai saat
+// form di-reset, saat draft dibuka lewat Ubah, dan setelah pelanggan baru dibuat).
+// Tombol × memakai default (false) supaya pilihan yang sudah dibuat tidak hilang.
+function clearPartnerSearch(resetSelection = false) {
+  const input = document.getElementById('partnerSearch');
+  if (input) input.value = '';
+  const sel = document.getElementById('partnerSelect');
+  // Pilihan dikosongkan SEBELUM render supaya opsi "• terpilih" milik pelanggan
+  // sebelumnya tidak tertinggal di daftar.
+  if (resetSelection && sel) sel.value = '';
+  renderPartnerOptions('');
+}
+
+// Satu kali pasang event: ketik = saring, Enter = pilih kalau hasilnya satu,
+// Escape = bersihkan, tombol × = bersihkan.
+function bindPartnerSearch() {
+  const input = document.getElementById('partnerSearch');
+  if (input && !input.dataset.searchBound) {
+    input.addEventListener('input', () => renderPartnerOptions(input.value));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();   // jangan men-submit form SO
+        const sel = document.getElementById('partnerSelect');
+        if (!sel) return;
+        const list = filterPartners(input.value);
+        if (list.length === 1 && sel.value !== String(list[0].id)) {
+          sel.value = String(list[0].id);
+          sel.dispatchEvent(new Event('change'));
+        }
+      } else if (e.key === 'Escape') {
+        input.value = '';
+        renderPartnerOptions('');
+      }
+    });
+    input.dataset.searchBound = '1';
+  }
+  const clearBtn = document.getElementById('partnerSearchClear');
+  if (clearBtn && !clearBtn.dataset.searchBound) {
+    clearBtn.addEventListener('click', () => {
+      clearPartnerSearch();
+      const input2 = document.getElementById('partnerSearch');
+      if (input2) input2.focus();
+    });
+    clearBtn.dataset.searchBound = '1';
+  }
 }
 
 // ============================================================
@@ -744,6 +1025,9 @@ function recalcTotals() {
 // ============================================================
 function resetForm() {
   document.getElementById('form-so').reset();
+  // v11.94.1 — form.reset() mengosongkan kotak cari, tetapi opsi dropdown
+  // masih tersaring; bangun ulang supaya seluruh pelanggan tampil lagi.
+  clearPartnerSearch(true);
   document.querySelector('[name=so_date]').value = new Date().toISOString().slice(0, 10);
   document.getElementById('soLines').innerHTML = '';
   state.lineCount = 0;
@@ -753,6 +1037,20 @@ function resetForm() {
   document.getElementById('cancelBtn').style.display = 'none';
   state.previewPartner = null;               // v11.92 — buang pratinjau draft lama
   renderPartnerPreview();   // v11.92 — sembunyikan pratinjau pelanggan
+
+  // v11.93.1 — kembalikan dropdown lokasi kirim ke keadaan awal.
+  state.shipAddresses = [];
+  state.shipAddrPartnerId = null;
+  state.shipAddrOriginal = null;
+  const shipRow = document.getElementById('shipAddrRow');
+  if (shipRow) shipRow.style.display = 'none';
+  const shipSel = document.getElementById('soShipAddr');
+  if (shipSel) {
+    shipSel.innerHTML = '<option value="">Alamat utama partner (tanpa lokasi khusus)</option>';
+  }
+  const shipNote = document.getElementById('soShipAddrNote');
+  if (shipNote) shipNote.textContent = '';
+
   addLine();
 }
 
@@ -797,11 +1095,25 @@ async function onSubmit(e) {
       lines
     };
 
+    // v11.93.1 — lokasi pengiriman dari form (kosong = alamat utama partner).
+    // Disimpan SESUDAH draft berhasil dibuat/diupdate, karena RPC
+    // set_so_ship_address() butuh SO yang sudah ada dan berstatus draft.
+    const shipSel = document.getElementById('soShipAddr');
+    const shipId = (shipSel && shipSel.value) ? Number(shipSel.value) : null;
+
     if (isEditing) {
       await editSO(state.editingId, payload);
+      // Hanya panggil RPC kalau pilihan berubah, supaya SO yang lokasi lamanya
+      // sudah non-aktif tidak kehilangan catatan lokasi tanpa sengaja.
+      if (shipId !== (state.shipAddrOriginal ?? null)) {
+        if (await simpanLokasiKirim(state.editingId, shipId)) {
+          state.shipAddrOriginal = shipId;
+        }
+      }
       toast('✓ SO diupdate');
     } else {
       const result = await createSO(payload);
+      if (shipId) await simpanLokasiKirim(result.id, shipId);
       toast(`✓ SO ${result.so_no} dibuat (draft)`);
     }
     resetForm();
@@ -908,6 +1220,9 @@ async function onEdit(soId) {
 
     const f = document.getElementById('form-so');
     f.so_date.value = so.so_date;
+    // v11.94.1 — buang sisa kata kunci pencarian pelanggan supaya opsi dropdown
+    // lengkap lagi sebelum nilai pelanggan draft ini dipasang.
+    clearPartnerSearch(true);
     f.partner_id.value = so.partner_id;
     // v11.89 — pelanggan SO ini bisa saja sudah tidak ada di daftar relasi
     // sales (dropdown dibatasi sales_partners). Tetap tampilkan supaya draft
@@ -927,6 +1242,16 @@ async function onEdit(soId) {
     // sudah di luar relasi sales tetap bisa ditampilkan.
     state.previewPartner = so.partners || null;
     renderPartnerPreview();
+
+    // v11.93.1 — lokasi pengiriman yang tersimpan pada draft ini. Dropdown
+    // hanya memuat lokasi AKTIF milik pelanggan SO; kalau lokasi lama sudah
+    // dinonaktifkan, nilainya dibiarkan apa adanya (tidak ikut dihapus).
+    state.shipAddrOriginal = so.ship_addr_id ? Number(so.ship_addr_id) : null;
+    await renderShipAddrSelect(so.partner_id, state.shipAddrOriginal);
+    const shipSelEdit = document.getElementById('soShipAddr');
+    if (state.shipAddrOriginal && shipSelEdit && shipSelEdit.value === '') {
+      state.shipAddrOriginal = null;
+    }
 
     document.getElementById('soLines').innerHTML = '';
     state.lineCount = 0;
