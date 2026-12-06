@@ -487,9 +487,55 @@ a.btn { display: inline-block; text-decoration: none; text-align: center; }
 }
 @media (max-width: 640px) {
   /* <=640px tabel berubah jadi kartu (thead disembunyikan), jadi biarkan
-     mengalir biasa — jangan dipotong kotak bertinggi maksimum. */
-  .ledger-scroll { max-height: none; border: 0; }
+     mengalir biasa — jangan dipotong kotak bertinggi maksimum.
+
+     v11.95 — PERBAIKAN "Buku Besar tidak bisa scroll di HP":
+     dulu hanya max-height yang dimatikan, sehingga kotak tetap punya
+     `overflow: auto` + `overscroll-behavior: contain`. Di HP kotak itu
+     TIDAK bisa digulir vertikal (tingginya mengikuti isi), jadi gestur
+     swipe di atas tabel ditelan kotak tersebut dan tidak pernah diteruskan
+     ke halaman -> layar terasa beku. Sekarang di layar kecil Buku Besar
+     digulir oleh HALAMAN: tidak ada kotak gulir dalam, tidak ada sticky,
+     dan chaining gulir dibuka. */
+  .ledger-scroll {
+    max-height: none;
+    border: 0;
+    overflow: visible;
+    overscroll-behavior: auto;
+  }
+  .tbl-ledger thead th,
+  .tbl-ledger tfoot td { position: static; box-shadow: none; }
+  /* <tfoot> tidak ikut aturan global (yang hanya menyebut table/thead/
+     tbody/tr/th/td), jadi diubah sendiri supaya baris TOTAL ikut jadi kartu. */
+  .tbl-ledger tfoot,
+  .tbl-ledger tfoot tr,
+  .tbl-ledger tfoot td { display: block; }
+  /* Isi sel (no jurnal / keterangan / angka panjang) tidak boleh melebarkan
+     kartu, kalau tidak muncul gulir ke samping di HP.
+     break-word = cadangan untuk Safari lama yang belum kenal `anywhere`. */
+  .tbl-ledger td {
+    min-width: 0;
+    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
+  }
+  .tbl-ledger td::before { flex: 0 0 auto; }
+  /* Di mode kartu, lebar kolom patokan (px) tidak berlaku lagi — biarkan
+     label + nilai mengisi lebar baris supaya tidak ada yang meluber. */
+  .tbl-ledger th.col-date, .tbl-ledger td.col-date,
+  .tbl-ledger th.col-cur,  .tbl-ledger td.col-cur,
+  .tbl-ledger th.col-rate, .tbl-ledger td.col-rate,
+  .tbl-ledger th.col-act,  .tbl-ledger td.col-act { width: auto; }
 }
+/* ==== Buku Besar di perangkat sentuh (v11.95) ====
+   Di layar >640px (tablet / HP landscape) kotak tabel tetap dibatasi 64vh
+   dan memang digulir dari dalam kotak. Masalahnya `overscroll-behavior:
+   contain` menahan gestur begitu kotak mentok, sehingga HALAMAN tidak ikut
+   bergulir dan pemakai merasa macet. Untuk perangkat sentuh chaining dibuka
+   kembali; gulir di dalam kotak tetap normal. */
+@media (hover: none) and (pointer: coarse) {
+  .ledger-scroll { overscroll-behavior: auto; }
+}
+
 @media print {
   .ledger-scroll {
     max-height: none !important; overflow: visible !important; border: 0;
