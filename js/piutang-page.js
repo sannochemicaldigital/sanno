@@ -2,14 +2,14 @@
 import { supabase } from './supabase-client.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess, canAccess } from './access.js';
-import { hasPermission, preloadPermissions } from './permissions.js';
+import { hasPermission, hasAnyPermission, preloadPermissions } from './permissions.js';
 import { agingPiutang } from './reports.js';
 // v11.90 — form mini "Tambah Pelanggan Baru" (finance & supervisor).
 import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.92.3';
+const BUILD = 'v11.108';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -17,7 +17,8 @@ console.info('[piutang-page] build ' + BUILD +
   ' · Hapus: delete_sales_receipt' +
   ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail' +
   ' · Detail invoice: kolom Jurnal pada riwayat pembayaran' +
-  ' · v11.92.3: modal pelanggan baru punya "Nama di dokumen" (legal_name)');
+  ' · v11.92.3: modal pelanggan baru punya "Nama di dokumen" (legal_name)' +
+  ' · v11.108: tab "Invoice SO" (view v_sales_invoice — invoice penjualan dari SO/DO)');
 
 // ============================================================
 // UTIL
@@ -53,7 +54,9 @@ function statusBadge(s) {
   const map = {
     posted:  { bg: '#e5e7eb', color: '#374151', label: 'Posted' },
     partial: { bg: '#fef3c7', color: '#92400e', label: 'Partial' },
-    paid:    { bg: '#d1fae5', color: '#065f46', label: 'Paid' }
+    paid:    { bg: '#d1fae5', color: '#065f46', label: 'Paid' },
+    // v11.108 — invoice SO yang SO-nya dibatalkan
+    void:    { bg: '#fee2e2', color: '#991b1b', label: 'Void' }
   };
   const m = map[s] || { bg: '#f3f4f6', color: '#6b7280', label: s || '—' };
   return `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:${m.bg};color:${m.color};">${esc(m.label)}</span>`;
@@ -112,6 +115,9 @@ const state = {
   canCreatePayment: false,
   canDeletePayment: false,
   canViewJournal: false,
+  // v11.108 — tab Invoice SO (invoice penjualan dari SO/DO)
+  canViewSoInvoice: false,
+  soFilters: { search: '', status: '', from: '', to: '' },
   payFilters: { search: '', from: '', to: '' },
   payInvoicesCache: [],
   selectedInvoice: null,
@@ -143,6 +149,8 @@ async function activateTab(tabName) {
 
   if (tabName === 'invoice' && state.canViewInvoice) {
     await loadInvoices();
+  } else if (tabName === 'invoice-so' && state.canViewSoInvoice) {
+    await loadSoInvoices();
   } else if (tabName === 'aging' && state.canViewAging) {
     await loadAging();
   } else if (tabName === 'payment' && state.canViewPayment) {
@@ -1255,8 +1263,161 @@ function bindFilters() {
 }
 
 // ============================================================
+// v11.108 — TAB "INVOICE SO" (invoice penjualan dari SO -> DO)
+// Sumber: view public.v_sales_invoice (SQL/SQL-v11.108-invoice-penjualan.sql).
+// Baris invoice dibuat OTOMATIS oleh trigger saat DO di-Mark Delivered
+// (jurnal penjualan saat itu juga terbentuk). Tab ini READ-ONLY:
+// cetak memakai halaman invoice-print.html?id=<so_id>.
+// ============================================================
+const SO_PAGE_LIMIT = 500;
+const SO_COLSPAN = 12;
+
+async function loadSoInvoices() {
+  const tbody = document.getElementById('tbody-so-invoices');
+  if (!tbody) return;
+  tbody.innerHTML = `<tr><td colspan="${SO_COLSPAN}" style="text-align:center;color:#9ca3af;padding:16px;">Memuat...</td></tr>`;
+
+  const f = state.soFilters;
+  let q = supabase
+    .from('v_sales_invoice')
+    .select('id, invoice_no, so_id, so_no, do_no, partner_name, dev_date, due_date, total_idr, paid_idr, sisa_idr, status, journal_no', { count: 'exact' })
+    .order('dev_date', { ascending: false })
+    .order('invoice_no', { ascending: false })
+    .limit(SO_PAGE_LIMIT);
+
+  const term = sanitizeTerm(f.search);
+  if (term) {
+    q = q.or(`invoice_no.ilike.%${term}%,partner_name.ilike.%${term}%,so_no.ilike.%${term}%,do_no.ilike.%${term}%`);
+  }
+  if (f.status) q = q.eq('status', f.status);
+  if (f.from)   q = q.gte('dev_date', f.from);
+  if (f.to)     q = q.lte('dev_date', f.to);
+
+  const { data, error, count } = await q;
+  if (error) {
+    console.error('[piutang-page] v_sales_invoice:', error);
+    const belumAda = error.code === '42P01' || /does not exist|schema cache/i.test(error.message || '');
+    tbody.innerHTML = `<tr><td colspan="${SO_COLSPAN}" style="text-align:center;color:#dc2626;padding:16px;">${
+      belumAda
+        ? 'Tabel invoice penjualan belum ada di database. Jalankan dulu <b>SQL/SQL-v11.108-invoice-penjualan.sql</b> di Supabase SQL Editor, lalu muat ulang halaman ini.'
+        : 'Error: ' + esc(error.message)
+    }</td></tr>`;
+    const infoEl = document.getElementById('soInfo');
+    if (infoEl) infoEl.textContent = '';
+    return;
+  }
+
+  const rows = data || [];
+  renderSoInvoices(rows);
+
+  const total = rows.reduce((s, r) => s + Number(r.total_idr || 0), 0);
+  const paid  = rows.reduce((s, r) => s + Number(r.paid_idr  || 0), 0);
+  const sisa  = rows.reduce((s, r) => s + Number(r.sisa_idr  || 0), 0);
+  const totalRow = count ?? rows.length;
+  document.getElementById('soSumCount').textContent = fmtInt(totalRow);
+  document.getElementById('soSumTotal').textContent = fmt(total);
+  document.getElementById('soSumPaid').textContent  = fmt(paid);
+  document.getElementById('soSumSisa').textContent  = fmt(sisa);
+  document.getElementById('soInfo').textContent =
+    `Menampilkan ${rows.length} dari ${totalRow} invoice penjualan` +
+    (rows.length >= SO_PAGE_LIMIT ? ' (maksimal 500 baris — persempit filter tanggal)' : '');
+}
+
+function renderSoInvoices(rows) {
+  const tbody = document.getElementById('tbody-so-invoices');
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="${SO_COLSPAN}" style="text-align:center;color:#9ca3af;padding:16px;">Belum ada invoice penjualan. Invoice otomatis dibuat saat DO di-Mark Delivered.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map(r => {
+    const sisa = Number(r.sisa_idr || 0);
+    const sisaColor = sisa > 0.005 ? '#dc2626' : '#065f46';
+    return `
+    <tr>
+      <td data-label="Invoice No" style="font-family:monospace;font-size:12px;">${esc(r.invoice_no)}</td>
+      <td data-label="SO" style="font-family:monospace;font-size:12px;">${esc(r.so_no || '—')}</td>
+      <td data-label="DO" style="font-family:monospace;font-size:12px;">${esc(r.do_no || '—')}</td>
+      <td data-label="Partner">${esc(r.partner_name || '—')}</td>
+      <td data-label="Tanggal">${fmtDate(r.dev_date)}</td>
+      <td data-label="Jatuh Tempo">${fmtDate(r.due_date)}</td>
+      <td data-label="Total" class="num">${fmt(r.total_idr)}</td>
+      <td data-label="Dibayar" class="num">${fmt(r.paid_idr)}</td>
+      <td data-label="Sisa" class="num" style="font-weight:600;color:${sisaColor};">${fmt(r.sisa_idr)}</td>
+      <td data-label="Status">${statusBadge(r.status)}</td>
+      <td data-label="Jurnal" style="font-family:monospace;font-size:11px;">${esc(r.journal_no || '—')}</td>
+      <td data-label="Aksi">
+        <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;"
+                data-print-so="${r.so_id}">🖨 Cetak</button>
+      </td>
+    </tr>`;
+  }).join('');
+
+  tbody.querySelectorAll('[data-print-so]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const soId = Number(btn.dataset.printSo);
+      if (!soId) return;
+      window.open(`./invoice-print.html?id=${soId}`, '_blank');
+    });
+  });
+}
+
+// Filter + export tab Invoice SO
+function bindSoFilters() {
+  const reload = () => loadSoInvoices();
+  let timer;
+  document.getElementById('soSearch').addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state.soFilters.search = document.getElementById('soSearch').value;
+      reload();
+    }, 350);
+  });
+  document.getElementById('soStatus').addEventListener('change', () => {
+    state.soFilters.status = document.getElementById('soStatus').value;
+    reload();
+  });
+  document.getElementById('soFrom').addEventListener('change', () => {
+    state.soFilters.from = document.getElementById('soFrom').value;
+    reload();
+  });
+  document.getElementById('soTo').addEventListener('change', () => {
+    state.soFilters.to = document.getElementById('soTo').value;
+    reload();
+  });
+  document.getElementById('soResetBtn').addEventListener('click', () => {
+    state.soFilters = { search: '', status: '', from: '', to: '' };
+    ['soSearch', 'soStatus', 'soFrom', 'soTo'].forEach(id => {
+      document.getElementById(id).value = '';
+    });
+    reload();
+  });
+  document.getElementById('soExportBtn').addEventListener('click', exportSoInvoices);
+}
+
+async function exportSoInvoices() {
+  if (!state.canExport) { toast('Tidak ada akses export', true); return; }
+  const { data, error } = await supabase
+    .from('v_sales_invoice')
+    .select('invoice_no, so_no, do_no, partner_name, dev_date, due_date, total_idr, paid_idr, sisa_idr, status, journal_no')
+    .order('dev_date', { ascending: false })
+    .limit(5000);
+  if (error) { toast('Gagal export: ' + error.message, true); return; }
+  const headers = ['invoice_no', 'so_no', 'do_no', 'partner', 'dev_date', 'due_date',
+                   'total_idr', 'paid_idr', 'sisa_idr', 'status', 'journal_no'];
+  const rows = (data || []).map(r => [
+    r.invoice_no, r.so_no, r.do_no, r.partner_name, r.dev_date, r.due_date,
+    r.total_idr, r.paid_idr, r.sisa_idr, r.status, r.journal_no
+  ]);
+  const ts = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  downloadCSV(`invoice-so-${ts}.csv`, headers, rows);
+  toast(`✓ Export ${rows.length} invoice SO`);
+}
+
+// ============================================================
 // INIT
 // ============================================================
+
 (async () => {
   const user = await requireAuth();
   if (!user) return;
@@ -1279,11 +1440,17 @@ function bindFilters() {
   // v11.66 — tautan jurnal di detail pembayaran hanya untuk role yang boleh
   // membuka halaman Jurnal (dicek lewat page_access, bukan tabel permissions).
   state.canViewJournal   = await canAccess('journal');
+  // v11.108 — tab "Invoice SO" memakai izin piutang yang sudah ada.
+  // Dipakai hasAnyPermission supaya tab tetap muncul untuk role yang punya
+  // historical.view (izin tab Invoice lama) walau role tsb belum diberi
+  // finance.piutang.view (key itu hanya dipakai kartu piutang dashboard).
+  state.canViewSoInvoice = await hasAnyPermission(['finance.piutang.view', 'historical.view']);
 
   const tabPerms = {
-    invoice: state.canViewInvoice,
-    payment: state.canViewPayment,
-    aging:   state.canViewAging
+    invoice:      state.canViewInvoice,
+    'invoice-so': state.canViewSoInvoice,
+    payment:      state.canViewPayment,
+    aging:        state.canViewAging
   };
   let firstAllowed = null;
   document.querySelectorAll('.tabs button').forEach(btn => {
@@ -1292,8 +1459,14 @@ function bindFilters() {
       if (!firstAllowed) firstAllowed = tab;
       return;
     }
-    if (tabPerms[tab] === false) btn.style.display = 'none';
-    else if (tabPerms[tab] === true && !firstAllowed) firstAllowed = tab;
+    if (tabPerms[tab] === false) {
+      btn.style.display = 'none';
+    } else {
+      // v11.108 — tab yang diizinkan harus DITAMPILKAN (beberapa tab punya
+      // style="display:none" inline di HTML, mis. Invoice SO).
+      btn.style.display = '';
+      if (tabPerms[tab] === true && !firstAllowed) firstAllowed = tab;
+    }
   });
 
   if (!firstAllowed) {
@@ -1309,6 +1482,7 @@ function bindFilters() {
 
   bindTabs();
   bindFilters();
+  bindSoFilters();
   bindPaymentTab();
 
   const formCard = document.getElementById('paymentFormCard');
@@ -1316,6 +1490,7 @@ function bindFilters() {
 
   document.getElementById('exportInvBtn').style.display = state.canExport ? 'inline-block' : 'none';
   document.getElementById('exportLineBtn').style.display = state.canExport ? 'inline-block' : 'none';
+  document.getElementById('soExportBtn').style.display  = state.canExport ? 'inline-block' : 'none';
   document.getElementById('exportInvBtn').addEventListener('click', exportInvoices);
   document.getElementById('exportLineBtn').addEventListener('click', exportLines);
   document.getElementById('detailCloseBtn').addEventListener('click', closeDetail);
@@ -1338,6 +1513,7 @@ function bindFilters() {
   });
 
   if (state.activeTab === 'invoice') await loadInvoices();
+  else if (state.activeTab === 'invoice-so') await loadSoInvoices();
   else if (state.activeTab === 'aging') await loadAging();
   else if (state.activeTab === 'payment' && state.canViewPayment) {
     await loadPaymentInvoices();
