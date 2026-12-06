@@ -22,6 +22,9 @@
     <!-- ==================== TABS ==================== -->
     <div class="tabs">
       <button data-tab="invoice" class="active">Invoice</button>
+      <!-- v11.108 — daftar invoice penjualan (SO -> DO), sumber: view v_sales_invoice.
+           Disembunyikan otomatis bila role tidak punya izin finance.piutang.view. -->
+      <button data-tab="invoice-so" style="display:none;">Invoice SO</button>
       <button data-tab="payment">Pembayaran</button>
       <button data-tab="aging">Aging</button>
       <button data-tab="commission">Komisi Sales</button>
@@ -117,6 +120,79 @@
           <div id="paginationInfo" style="font-size:12px;color:#6b7280;"></div>
           <div id="pagination" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
         </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB: INVOICE SO (v11.108) ==================== -->
+    <!-- Sumber data: view public.v_sales_invoice (tabel public.sales_invoices +
+         sales_orders + partners + journals). Dibuat oleh SQL-v11.108-invoice-penjualan.sql.
+         Invoice terisi otomatis saat DO di-Mark Delivered. -->
+    <section id="tab-invoice-so" class="tab-panel" style="display:none;">
+      <div class="card">
+        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:center;">
+          <div>
+            <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">Jumlah Invoice</div>
+            <div style="font-size:20px;font-weight:600;" id="soSumCount">—</div>
+          </div>
+          <div>
+            <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">Total Invoice</div>
+            <div style="font-size:20px;font-weight:600;" id="soSumTotal">—</div>
+          </div>
+          <div>
+            <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">Sudah Dibayar</div>
+            <div style="font-size:20px;font-weight:600;color:#065f46;" id="soSumPaid">—</div>
+          </div>
+          <div>
+            <div style="font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;">Sisa Piutang</div>
+            <div style="font-size:20px;font-weight:600;color:#dc2626;" id="soSumSisa">—</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <h3 style="margin:0;font-size:16px;">Daftar Invoice Penjualan (SO → DO)</h3>
+          <button type="button" class="btn btn-secondary" id="soExportBtn" style="display:none;padding:8px 14px;font-size:13px;">⬇️ Export (CSV)</button>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+          <input type="text" id="soSearch" class="input" placeholder="Cari invoice / SO / DO / partner..." style="flex:1;min-width:200px;">
+          <select id="soStatus" class="input" style="max-width:140px;">
+            <option value="">Semua status</option>
+            <option value="posted">Posted</option>
+            <option value="partial">Partial</option>
+            <option value="paid">Paid</option>
+            <option value="void">Void</option>
+          </select>
+          <input type="date" id="soFrom" class="input" title="Dari tanggal invoice">
+          <input type="date" id="soTo" class="input" title="Sampai tanggal invoice">
+          <button type="button" class="btn btn-secondary" id="soResetBtn" style="padding:8px 14px;font-size:13px;">Reset</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Invoice No</th>
+                <th>SO</th>
+                <th>DO</th>
+                <th>Partner</th>
+                <th>Tanggal</th>
+                <th>Jatuh Tempo</th>
+                <th class="num">Total</th>
+                <th class="num">Dibayar</th>
+                <th class="num">Sisa</th>
+                <th>Status</th>
+                <th>Jurnal</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-so-invoices">
+              <tr><td colspan="12" style="text-align:center;color:#9ca3af;padding:16px;">Pilih tab Invoice SO untuk memuat.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="margin-top:12px;font-size:12px;color:#6b7280;" id="soInfo"></div>
       </div>
     </section>
 
@@ -339,6 +415,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/piutang-page.js?v=11.92.3"></script>
+  <script type="module" src="./js/piutang-page.js?v=11.108"></script>
 </body>
 </html>
