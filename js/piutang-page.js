@@ -9,7 +9,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.108';
+const BUILD = 'v11.108.1';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -18,7 +18,8 @@ console.info('[piutang-page] build ' + BUILD +
   ' · Cari invoice: kolom teks (no invoice / partner) + tombol Bayar di detail' +
   ' · Detail invoice: kolom Jurnal pada riwayat pembayaran' +
   ' · v11.92.3: modal pelanggan baru punya "Nama di dokumen" (legal_name)' +
-  ' · v11.108: tab "Invoice SO" (view v_sales_invoice — invoice penjualan dari SO/DO)');
+  ' · v11.108.1: tab "Invoice Lama" (historical_invoices) + tab "Invoice Baru"' +
+  ' (view v_sales_invoice — invoice penjualan SO/DO, read-only + cetak)');
 
 // ============================================================
 // UTIL
@@ -115,7 +116,7 @@ const state = {
   canCreatePayment: false,
   canDeletePayment: false,
   canViewJournal: false,
-  // v11.108 — tab Invoice SO (invoice penjualan dari SO/DO)
+  // v11.108.1 — tab "Invoice Baru" (invoice penjualan dari SO/DO)
   canViewSoInvoice: false,
   soFilters: { search: '', status: '', from: '', to: '' },
   payFilters: { search: '', from: '', to: '' },
@@ -1263,7 +1264,7 @@ function bindFilters() {
 }
 
 // ============================================================
-// v11.108 — TAB "INVOICE SO" (invoice penjualan dari SO -> DO)
+// v11.108.1 — TAB "INVOICE BARU" (invoice penjualan dari SO -> DO)
 // Sumber: view public.v_sales_invoice (SQL/SQL-v11.108-invoice-penjualan.sql).
 // Baris invoice dibuat OTOMATIS oleh trigger saat DO di-Mark Delivered
 // (jurnal penjualan saat itu juga terbentuk). Tab ini READ-ONLY:
@@ -1362,7 +1363,7 @@ function renderSoInvoices(rows) {
   });
 }
 
-// Filter + export tab Invoice SO
+// Filter + export tab Invoice Baru
 function bindSoFilters() {
   const reload = () => loadSoInvoices();
   let timer;
@@ -1440,7 +1441,7 @@ async function exportSoInvoices() {
   // v11.66 — tautan jurnal di detail pembayaran hanya untuk role yang boleh
   // membuka halaman Jurnal (dicek lewat page_access, bukan tabel permissions).
   state.canViewJournal   = await canAccess('journal');
-  // v11.108 — tab "Invoice SO" memakai izin piutang yang sudah ada.
+  // v11.108 — tab "Invoice Baru" memakai izin piutang yang sudah ada.
   // Dipakai hasAnyPermission supaya tab tetap muncul untuk role yang punya
   // historical.view (izin tab Invoice lama) walau role tsb belum diberi
   // finance.piutang.view (key itu hanya dipakai kartu piutang dashboard).
@@ -1463,7 +1464,7 @@ async function exportSoInvoices() {
       btn.style.display = 'none';
     } else {
       // v11.108 — tab yang diizinkan harus DITAMPILKAN (beberapa tab punya
-      // style="display:none" inline di HTML, mis. Invoice SO).
+      // style="display:none" inline di HTML, mis. Invoice Baru).
       btn.style.display = '';
       if (tabPerms[tab] === true && !firstAllowed) firstAllowed = tab;
     }
