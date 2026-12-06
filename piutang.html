@@ -21,10 +21,13 @@
 
     <!-- ==================== TABS ==================== -->
     <div class="tabs">
-      <button data-tab="invoice" class="active">Invoice</button>
-      <!-- v11.108 — daftar invoice penjualan (SO -> DO), sumber: view v_sales_invoice.
-           Disembunyikan otomatis bila role tidak punya izin finance.piutang.view. -->
-      <button data-tab="invoice-so" style="display:none;">Invoice SO</button>
+      <!-- v11.108 — dua sumber invoice dipisah agar jelas asalnya:
+           "Invoice Lama" = historical_invoices (data migrasi/impor, punya
+                           rincian line + alokasi pembayaran via historical_invoice_payments)
+           "Invoice Baru" = sales_invoices (invoice penjualan SO -> DO, dibuat
+                           otomatis saat DO di-Mark Delivered; read-only + cetak) -->
+      <button data-tab="invoice" class="active">Invoice Lama</button>
+      <button data-tab="invoice-so" style="display:none;">Invoice Baru</button>
       <button data-tab="payment">Pembayaran</button>
       <button data-tab="aging">Aging</button>
       <button data-tab="commission">Komisi Sales</button>
@@ -59,7 +62,7 @@
 
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <h3 style="margin:0;font-size:16px;">Daftar Invoice Historis</h3>
+          <h3 style="margin:0;font-size:16px;">Daftar Invoice Lama (historis / data migrasi)</h3>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-secondary" id="exportInvBtn" style="display:none;padding:8px 14px;font-size:13px;">⬇️ Export Invoice (CSV)</button>
             <button type="button" class="btn btn-secondary" id="exportLineBtn" style="display:none;padding:8px 14px;font-size:13px;">⬇️ Export Line (CSV)</button>
@@ -123,7 +126,7 @@
       </div>
     </section>
 
-    <!-- ==================== TAB: INVOICE SO (v11.108) ==================== -->
+    <!-- ==================== TAB: INVOICE BARU (v11.108) ==================== -->
     <!-- Sumber data: view public.v_sales_invoice (tabel public.sales_invoices +
          sales_orders + partners + journals). Dibuat oleh SQL-v11.108-invoice-penjualan.sql.
          Invoice terisi otomatis saat DO di-Mark Delivered. -->
@@ -151,7 +154,7 @@
 
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          <h3 style="margin:0;font-size:16px;">Daftar Invoice Penjualan (SO → DO)</h3>
+          <h3 style="margin:0;font-size:16px;">Daftar Invoice Baru (penjualan SO → DO)</h3>
           <button type="button" class="btn btn-secondary" id="soExportBtn" style="display:none;padding:8px 14px;font-size:13px;">⬇️ Export (CSV)</button>
         </div>
 
@@ -188,7 +191,7 @@
               </tr>
             </thead>
             <tbody id="tbody-so-invoices">
-              <tr><td colspan="12" style="text-align:center;color:#9ca3af;padding:16px;">Pilih tab Invoice SO untuk memuat.</td></tr>
+              <tr><td colspan="12" style="text-align:center;color:#9ca3af;padding:16px;">Pilih tab Invoice Baru untuk memuat.</td></tr>
             </tbody>
           </table>
         </div>
@@ -415,6 +418,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/piutang-page.js?v=11.108"></script>
+  <script type="module" src="./js/piutang-page.js?v=11.108.1"></script>
 </body>
 </html>
