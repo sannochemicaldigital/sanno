@@ -9,7 +9,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.111';
+const BUILD = 'v11.112.1';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -21,7 +21,9 @@ console.info('[piutang-page] build ' + BUILD +
   ' · v11.108.1: tab "Invoice Lama" (historical_invoices) + tab "Invoice Baru"' +
   ' (view v_sales_invoice — invoice penjualan SO/DO)' +
   ' · v11.111: invoice SO ikut ledger piutang (source/so_id) -> tombol Bayar' +
-  ' di tab Invoice Baru, status/sisa live dari ledger, badge SO di Invoice Lama');
+  ' di tab Invoice Baru, status/sisa live dari ledger, badge SO di Invoice Lama' +
+  ' · v11.112.1: kolom "No. Urut SO" di tab Invoice Baru (nomor DO lama memakai' +
+  ' counter terpisah do_seq — generator DO baru sudah sepadan, SQL-v11.112)');
 
 
 // ============================================================
@@ -1276,7 +1278,16 @@ function bindFilters() {
 // cetak memakai halaman invoice-print.html?id=<so_id>.
 // ============================================================
 const SO_PAGE_LIMIT = 500;
-const SO_COLSPAN = 12;
+const SO_COLSPAN = 13;
+
+// v11.112 — nomor urut SO/invoice (4 digit terakhir).
+// Nomor DO LAMA memakai counter terpisah (do_seq) sehingga bisa berbeda dari
+// nomor SO; kolom "No. Urut SO" ditampilkan agar perbedaan itu tidak
+// menyesatkan. Generator DO baru sudah sepadan (SQL-v11.112).
+function urutDokumen(no) {
+  const m = String(no || '').match(/(\d+)\s*$/);
+  return m ? m[1].padStart(4, '0') : '—';
+}
 
 async function loadSoInvoices() {
   const tbody = document.getElementById('tbody-so-invoices');
@@ -1343,7 +1354,10 @@ function renderSoInvoices(rows) {
     <tr>
       <td data-label="Invoice No" style="font-family:monospace;font-size:12px;">${esc(r.invoice_no)}</td>
       <td data-label="SO" style="font-family:monospace;font-size:12px;">${esc(r.so_no || '—')}</td>
-      <td data-label="DO" style="font-family:monospace;font-size:12px;">${esc(r.do_no || '—')}</td>
+      <td data-label="No. Urut SO" style="font-family:monospace;font-size:12px;color:#374151;"
+          title="Nomor urut SO/invoice. Nomor DO lama memakai counter sendiri (do_seq) sehingga bisa berbeda.">${esc(urutDokumen(r.so_no || r.invoice_no))}</td>
+      <td data-label="DO" style="font-family:monospace;font-size:12px;"
+          title="Nomor DO. DO lama memakai counter terpisah dari SO (lihat kolom No. Urut SO).">${esc(r.do_no || '—')}</td>
       <td data-label="Partner">${esc(r.partner_name || '—')}</td>
       <td data-label="Tanggal">${fmtDate(r.dev_date)}</td>
       <td data-label="Jatuh Tempo">${fmtDate(r.due_date)}</td>
@@ -1421,10 +1435,10 @@ async function exportSoInvoices() {
     .order('dev_date', { ascending: false })
     .limit(5000);
   if (error) { toast('Gagal export: ' + error.message, true); return; }
-  const headers = ['invoice_no', 'so_no', 'do_no', 'partner', 'dev_date', 'due_date',
+  const headers = ['invoice_no', 'so_no', 'urut_so', 'do_no', 'partner', 'dev_date', 'due_date',
                    'total_idr', 'paid_idr', 'sisa_idr', 'status', 'journal_no'];
   const rows = (data || []).map(r => [
-    r.invoice_no, r.so_no, r.do_no, r.partner_name, r.dev_date, r.due_date,
+    r.invoice_no, r.so_no, urutDokumen(r.so_no || r.invoice_no), r.do_no, r.partner_name, r.dev_date, r.due_date,
     r.total_idr, r.paid_idr, r.sisa_idr, r.status, r.journal_no
   ]);
   const ts = new Date().toISOString().slice(0, 10).replace(/-/g, '');
