@@ -268,13 +268,20 @@ function renderDetailPanel(panel, lines) {
     l.price_override_status === 'pending' && l.price_diff != null && Math.abs(Number(l.price_diff)) > 0.01
   ).length;
 
+  // v11.106 — baris yang itemnya belum punya price list (harga diisi manual).
+  const noPlCount = lines.filter(l => l.price_list_price == null).length;
+
   const warningBanner = pendingCount > 0
     ? `<div style="background:#fef3c7;color:#92400e;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;font-weight:600;">
         ⚠ ${pendingCount} line harganya berbeda dari price list. Periksa sebelum approve.
       </div>`
-    : `<div style="background:#d1fae5;color:#065f46;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;font-weight:600;">
+    : (noPlCount > 0
+      ? `<div style="background:#e0f2fe;color:#075985;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;font-weight:600;">
+        ℹ ${noPlCount} line belum punya price list (harga diisi manual). Cek kewajaran harganya.
+      </div>`
+      : `<div style="background:#d1fae5;color:#065f46;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;font-weight:600;">
         ✓ Semua harga sesuai price list.
-      </div>`;
+      </div>`);
 
   const rows = lines.map(l => {
     const plPrice = l.price_list_price != null ? fmt(l.price_list_price) : '—';
@@ -294,12 +301,17 @@ function renderDetailPanel(panel, lines) {
     }
 
     let statusBadge = '';
-    switch (l.price_override_status) {
-      case 'ok':       statusBadge = '<span style="background:#d1fae5;color:#065f46;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Sesuai</span>'; break;
-      case 'pending':  statusBadge = '<span style="background:#fef3c7;color:#92400e;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Pending</span>'; break;
-      case 'approved': statusBadge = '<span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Approved</span>'; break;
-      case 'rejected': statusBadge = '<span style="background:#fee2e2;color:#991b1b;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Rejected</span>'; break;
-      default:         statusBadge = '—';
+    if (l.price_list_price == null) {
+      // v11.106 — item tanpa price list: harga diisi manual, bukan "Sesuai".
+      statusBadge = '<span style="background:#e5e7eb;color:#374151;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Tanpa PL</span>';
+    } else {
+      switch (l.price_override_status) {
+        case 'ok':       statusBadge = '<span style="background:#d1fae5;color:#065f46;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Sesuai</span>'; break;
+        case 'pending':  statusBadge = '<span style="background:#fef3c7;color:#92400e;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Pending</span>'; break;
+        case 'approved': statusBadge = '<span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Approved</span>'; break;
+        case 'rejected': statusBadge = '<span style="background:#fee2e2;color:#991b1b;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">Rejected</span>'; break;
+        default:         statusBadge = '—';
+      }
     }
 
     return `

@@ -786,16 +786,18 @@ async function onItemChange(e) {
     const priceEl = tr.querySelector('.line-price');
 
     if (!pl || pl.has_price === false) {
+      // v11.106 — item tanpa price list tetap boleh dijual: harga diisi manual.
       plPriceEl.value = '—';
-      plPriceEl.title = 'Item belum punya price list';
+      plPriceEl.title = 'Item belum punya price list — isi harga jual manual';
+      priceEl.placeholder = 'isi harga';
       tr.dataset.hasPrice = 'false';
-      if (!priceEl.value) priceEl.value = '';
       recalcLine(tr);
       recalcTotals();
       return;
     }
 
     tr.dataset.hasPrice = 'true';
+    priceEl.placeholder = '0';
     tr.dataset.plPrice = pl.price;
     tr.dataset.plDiscount = pl.discount_pct;
     tr.dataset.plEffective = pl.effective_price;
@@ -934,12 +936,15 @@ function recalcLine(tr) {
 
   badgeEl.style.display = 'none';
   badgeEl.className = 'so-badge';
+  badgeEl.removeAttribute('title');
 
   if (!hasPrice) {
+    // v11.106 — tanpa price list: baris tetap boleh disimpan, harga manual.
     if (tr.querySelector('.line-item').value) {
-      badgeEl.textContent = '⚠ Belum ada PL';
+      badgeEl.textContent = '⚠ Tanpa PL';
       badgeEl.className = 'so-badge no-pl';
       badgeEl.style.display = 'inline-block';
+      badgeEl.title = 'Item belum punya price list. Isi harga jual manual (> 0); SO tetap bisa disimpan.';
     }
     reasonEl.disabled = true;
     reasonEl.value = '';
@@ -1088,15 +1093,19 @@ async function onSubmit(e) {
     const lines = collectLines();
     if (lines.length === 0) throw new Error('Minimal 1 item');
 
+    // v11.106 — item tanpa price list BOLEH dijual; harga diisi manual.
+    // Yang tetap wajib: harga jual > 0 supaya SO tidak bernilai nol.
     const rows = document.querySelectorAll('#soLines .so-line-row');
     for (const r of rows) {
       const itemId = Number(r.querySelector('.line-item').value);
       if (!itemId) continue;
-      if (r.dataset.hasPrice === 'false') {
-        const it = state.itemsById[itemId];
-        throw new Error(
-          `Item ${it?.sku || itemId} belum punya price list. Tidak bisa dijual.`
-        );
+      const it = state.itemsById[itemId];
+      const sku = it?.sku || itemId;
+      const price = Number(r.querySelector('.line-price').value) || 0;
+      if (price <= 0) {
+        throw new Error(r.dataset.hasPrice === 'false'
+          ? `Item ${sku} belum punya price list. Isi harga jual manual (> 0) dulu.`
+          : `Harga jual item ${sku} masih 0. Isi harga dulu sebelum simpan.`);
       }
     }
 
