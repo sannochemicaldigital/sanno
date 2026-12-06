@@ -9,7 +9,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.108.1';
+const BUILD = 'v11.111';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -19,7 +19,10 @@ console.info('[piutang-page] build ' + BUILD +
   ' · Detail invoice: kolom Jurnal pada riwayat pembayaran' +
   ' · v11.92.3: modal pelanggan baru punya "Nama di dokumen" (legal_name)' +
   ' · v11.108.1: tab "Invoice Lama" (historical_invoices) + tab "Invoice Baru"' +
-  ' (view v_sales_invoice — invoice penjualan SO/DO, read-only + cetak)');
+  ' (view v_sales_invoice — invoice penjualan SO/DO)' +
+  ' · v11.111: invoice SO ikut ledger piutang (source/so_id) -> tombol Bayar' +
+  ' di tab Invoice Baru, status/sisa live dari ledger, badge SO di Invoice Lama');
+
 
 // ============================================================
 // UTIL
@@ -271,7 +274,7 @@ async function loadInvoices() {
     .from('historical_invoices')
     .select(`
       id, invoice_no, dev_date, due_date, currency, exchange_rate,
-      subtotal, ppn_amount_idr, total_idr, status,
+      subtotal, ppn_amount_idr, total_idr, status, source,
       partner:partners!inner(id, name),
       sales_rep:sales_reps(id, code)
     `, { count: 'exact' })
@@ -301,7 +304,9 @@ function renderTable(rows) {
   }
   tbody.innerHTML = rows.map(r => `
     <tr data-id="${r.id}" style="cursor:pointer;">
-      <td data-label="Invoice No" style="font-family:monospace;font-size:12px;">${esc(r.invoice_no)}</td>
+      <td data-label="Invoice No" style="font-family:monospace;font-size:12px;">${esc(r.invoice_no)}${r.source === 'so'
+        ? ' <span style="font-family:inherit;font-size:10px;background:#e0f2fe;color:#0369a1;border-radius:4px;padding:1px 5px;margin-left:4px;">SO</span>'
+        : ''}</td>
       <td data-label="Partner">${esc(r.partner?.name || '—')}</td>
       <td data-label="Sales">${esc(r.sales_rep?.code || '—')}</td>
       <td data-label="Dev Date">${fmtDate(r.dev_date)}</td>
@@ -1281,7 +1286,7 @@ async function loadSoInvoices() {
   const f = state.soFilters;
   let q = supabase
     .from('v_sales_invoice')
-    .select('id, invoice_no, so_id, so_no, do_no, partner_name, dev_date, due_date, total_idr, paid_idr, sisa_idr, status, journal_no', { count: 'exact' })
+    .select('id, invoice_no, so_id, so_no, do_no, partner_name, dev_date, due_date, total_idr, paid_idr, sisa_idr, status, journal_no, hist_id', { count: 'exact' })
     .order('dev_date', { ascending: false })
     .order('invoice_no', { ascending: false })
     .limit(SO_PAGE_LIMIT);
@@ -1347,12 +1352,24 @@ function renderSoInvoices(rows) {
       <td data-label="Sisa" class="num" style="font-weight:600;color:${sisaColor};">${fmt(r.sisa_idr)}</td>
       <td data-label="Status">${statusBadge(r.status)}</td>
       <td data-label="Jurnal" style="font-family:monospace;font-size:11px;">${esc(r.journal_no || '—')}</td>
-      <td data-label="Aksi">
+      <td data-label="Aksi" style="white-space:nowrap;">
+        ${(state.canCreatePayment && r.hist_id && ['posted','partial'].includes(String(r.status || '').toLowerCase()))
+          ? `<button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:12px;margin-right:4px;"
+                     data-pay-hist="${r.hist_id}">💰 Bayar</button>`
+          : ''}
         <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;"
                 data-print-so="${r.so_id}">🖨 Cetak</button>
       </td>
     </tr>`;
   }).join('');
+
+  tbody.querySelectorAll('[data-pay-hist]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const histId = Number(btn.dataset.payHist);
+      if (!histId) return;
+      await bayarDariDetail(histId);
+    });
+  });
 
   tbody.querySelectorAll('[data-print-so]').forEach(btn => {
     btn.addEventListener('click', () => {
