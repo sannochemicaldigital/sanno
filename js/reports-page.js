@@ -6,7 +6,7 @@ import {
   trialBalance, cashflow, agingPiutang, agingHutang,
   salesReport, labaRugi, neraca,
   ledgerAccountList, ledgerByAccount
-} from './reports.js?v=11.51';
+} from './reports.js?v=11.104';
 // v11.34 — hapus cepat jurnal dari Buku Besar (khusus superadmin).
 // Fungsi data layer ini sama dengan yang dipakai halaman Jurnal
 // (RPC delete_journal_with_lock, guard periode di server).

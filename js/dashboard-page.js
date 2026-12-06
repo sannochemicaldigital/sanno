@@ -3,7 +3,7 @@ import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { preloadPermissions, hasPermission } from './permissions.js';
-import { dashboardBalances, bankBalanceSummary, plafonRkHutang, kasBalanceSummary } from './reports.js?v=11.37';
+import { dashboardBalances, bankBalanceSummary, plafonRkHutang, kasBalanceSummary } from './reports.js?v=11.104';
 import { supabase } from './supabase-client.js';
 
 // ============================================================
@@ -197,7 +197,9 @@ async function renderSalesDashboard(container) {
 // KASIR
 // ============================================================
 async function renderKasirDashboard(container) {
-  // Kas tunai di tangan (1-1000) + Kas ATM (1-1001) — dulu hanya 1-1000.
+  // Kas tunai di tangan (1-1000) + Kas Gudang (1-1004).
+  // Sejak v11.104 kartu "Kas ATM" (1-1001) tidak ditampilkan sementara
+  // (menunggu konfirmasi buku kas ATM) — lihat reports.js KAS_COA_CODES.
   // Dibaca lewat helper data layer; kalau gagal, jatuh ke 1-1000 seperti lama.
   let kasItems = [];
   try {
@@ -213,10 +215,10 @@ async function renderKasirDashboard(container) {
     if (kas) kasItems = [{ code: kas.code, name: kas.name, balance: Number(kas.balance || 0) }];
   }
 
-  const kasRow   = code => kasItems.find(i => i.code === code);
-  const saldoKas = Number(kasRow('1-1000')?.balance || 0);
-  const adaAtm   = !!kasRow('1-1001');
-  const saldoAtm = Number(kasRow('1-1001')?.balance || 0);
+  const kasRow      = code => kasItems.find(i => i.code === code);
+  const saldoKas    = Number(kasRow('1-1000')?.balance || 0);
+  const gudang      = kasRow('1-1004');
+  const saldoGudang = Number(gudang?.balance || 0);
 
   const today = new Date().toISOString().slice(0, 10);
   const { data: { session } } = await supabase.auth.getSession();
@@ -236,10 +238,10 @@ async function renderKasirDashboard(container) {
       <div style="font-size:12px;color:#666;margin-bottom:6px;">Saldo Kas Fisik</div>
       <div style="font-size:22px;font-weight:600;">${fmt(saldoKas)}</div>
     </div>
-    ${adaAtm ? `
+    ${gudang ? `
     <div class="card">
-      <div style="font-size:12px;color:#666;margin-bottom:6px;">Saldo Kas ATM</div>
-      <div style="font-size:22px;font-weight:600;">${fmt(saldoAtm)}</div>
+      <div style="font-size:12px;color:#666;margin-bottom:6px;">Saldo Kas Gudang</div>
+      <div style="font-size:22px;font-weight:600;">${fmt(saldoGudang)}</div>
     </div>` : ''}
     <div class="card">
       <div style="font-size:12px;color:#666;margin-bottom:6px;">Transaksi Tunai Hari Ini</div>
@@ -521,17 +523,18 @@ async function renderBankCard() {
 }
 
 // ============================================================
-// SALDO KAS CARD — Kas tunai (1-1000) + Kas ATM (1-1001)
+// SALDO KAS CARD — Kas tunai (1-1000) + Kas Gudang (1-1004)
 // ------------------------------------------------------------
 // Sebelumnya kartu ini hanya 1 angka dari dashboard_mapping 'kas' -> 1-1000,
 // sehingga saldo akun 1-1001 "Kas ATM" (dibuat SQL-v11.29 untuk buku kas ATM
 // 2020-2026) tidak pernah muncul di dashboard.
-// Sekarang DUA kartu sejajar: "Saldo Kas" (1-1000) dan "Saldo Kas ATM"
-// (1-1001), masing-masing angka besar, plus total gabungan di kartu ATM.
+// Sejak v11.104 (06-12-2026) susunannya: satu kartu per akun kas yang
+// ditampilkan di KAS_COA_CODES (kini "Saldo Kas" 1-1000 + "Saldo Kas Gudang"
+// 1-1004), total gabungan di kartu terakhir, dan catatan kecil untuk akun
+// yang sedang disembunyikan (KAS_HIDDEN_COA_CODES = 1-1001 Kas ATM).
 // Nama akun bisa diklik -> Buku Besar akun tsb (reports.html?tab=bb).
 // Saldo tetap rupiah buku besar (debit_base/credit_base), konsisten dengan
-// laporan & Trial Balance. Akun yang belum ada di COA tidak ditampilkan
-// (kartu Kas ATM hanya muncul kalau akun 1-1001 ada).
+// laporan & Trial Balance. Akun yang belum ada di COA tidak ditampilkan.
 // ============================================================
 function kasCardHtml({ code, name, balance }, label, footer = '') {
   const ledgerUrl = `./reports.html?tab=bb&akun=${encodeURIComponent(code)}`;
@@ -548,6 +551,12 @@ function kasCardHtml({ code, name, balance }, label, footer = '') {
     </div>`;
 }
 
+// Judul kartu per kode akun. Kode yang tidak ada di sini memakai "Saldo Kas".
+const KAS_LABELS = {
+  '1-1000': 'Saldo Kas',
+  '1-1004': 'Saldo Kas Gudang'
+};
+
 async function renderKasCards(saldoMapping) {
   let ringkas = null;
   try {
@@ -556,7 +565,8 @@ async function renderKasCards(saldoMapping) {
     console.warn('[dashboard] kasBalanceSummary:', err.message || err);
   }
 
-  const items = ringkas?.items || [];
+  const items  = ringkas?.items || [];
+  const hidden = ringkas?.hidden || [];
 
   // Fallback: kalau view/akun gagal dibaca, tampilkan angka mapping lama
   // (dashboard_mapping 'kas') supaya kartu tidak hilang sama sekali.
@@ -564,27 +574,25 @@ async function renderKasCards(saldoMapping) {
     return kasCardHtml(
       { code: '1-1000', name: 'Kas', balance: Number(saldoMapping || 0) },
       'Saldo Kas',
-      '<br>Akun 1-1000/1-1001 belum bisa dibaca — angka dari pemetaan dashboard.'
+      '<br>Akun 1-1000/1-1004 belum bisa dibaca — angka dari pemetaan dashboard.'
     );
   }
 
-  const total  = Number(ringkas.total || 0);
-  const kas    = items.find(i => i.code === '1-1000') || { code: '1-1000', name: 'Kas', balance: 0 };
-  const atm    = items.find(i => i.code === '1-1001');
+  const total = Number(ringkas.total || 0);
 
-  // Kartu 1: Saldo Kas (tunai di tangan)
-  let html = kasCardHtml(kas, 'Saldo Kas');
+  // Catatan akun kas yang sedang tidak ditampilkan (mis. 1-1001 Kas ATM).
+  const catatan = hidden.length
+    ? `<br><span style="color:#9ca3af;">Tidak ditampilkan sementara: ${hidden
+        .map(h => `${esc(h.name || 'Kas')} (${esc(h.code)})`).join(', ')}.</span>`
+    : '';
 
-  // Kartu 2: Saldo Kas ATM — hanya kalau akun 1-1001 ada di bagan akun
-  if (atm) {
-    html += kasCardHtml(
-      atm,
-      'Saldo Kas ATM',
-      `<br><span style="color:#9ca3af;">Total kas (1-1000 + 1-1001): </span><strong style="color:#111827;">${fmtShort(total)}</strong>`
-    );
-  }
-
-  return html;
+  // Total gabungan ditempel di kartu terakhir supaya tidak ada kartu kosong.
+  return items.map((it, idx) => {
+    const footer = idx === items.length - 1
+      ? `<br><span style="color:#9ca3af;">Total kas (${items.map(x => esc(x.code)).join(' + ')}): </span><strong style="color:#111827;">${fmtShort(total)}</strong>${catatan}`
+      : '';
+    return kasCardHtml(it, KAS_LABELS[it.code] || 'Saldo Kas', footer);
+  }).join('');
 }
 
 // ============================================================
@@ -681,8 +689,8 @@ async function renderFinanceDashboard(container) {
   const cards = [];
 
   if (await hasPermission('finance.cash.view')) {
-    // Dua kartu: Kas tunai (1-1000) + Kas ATM (1-1001) + total gabungannya.
-    // Bukan lagi hanya dashboard_mapping 'kas' -> 1-1000.
+    // Kartu kas: Kas (1-1000) + Kas Gudang (1-1004) + total gabungannya.
+    // Kas ATM (1-1001) disembunyikan sementara (lihat reports.js).
     cards.push(await renderKasCards(map.kas?.balance));
   }
   if (await hasPermission('finance.bank.view')) {

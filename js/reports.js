@@ -291,11 +291,15 @@ export async function bankBalanceSummary() {
 }
 
 // ============================================================
-// SALDO KAS — tunai di tangan (1-1000) + tunai di ATM (1-1001)
+// SALDO KAS — tunai di tangan (1-1000) + Kas Gudang (1-1004)
 // ------------------------------------------------------------
-// Dulu dashboard hanya mengambil dashboard_mapping 'kas' -> 1-1000,
+// Riwayat: dulu dashboard hanya mengambil dashboard_mapping 'kas' -> 1-1000,
 // sehingga uang tunai yang disimpan lewat ATM (akun 1-1001 "Kas ATM",
 // dibuat di SQL-v11.29 untuk buku kas ATM 2020-2026) tidak pernah tampil.
+// Sejak v11.104 (06-12-2026, permintaan pemilik) kartu kas diubah lagi:
+//   - DITAMPILKAN         : 1-1000 Kas  +  1-1004 Kas Gudang
+//   - DISEMBUNYIKAN smtr  : 1-1001 Kas ATM — menunggu konfirmasi saldo buku
+//     kas ATM. Akun & jurnalnya TIDAK dihapus, hanya tidak dibuatkan kartu.
 //
 // Akun dibaca LANGSUNG dari v_account_balance, bukan dari dashboard_mapping,
 // supaya tetap benar walau baris mapping 'kas_atm' belum ada di DB.
@@ -304,25 +308,36 @@ export async function bankBalanceSummary() {
 // Saldo selalu rupiah (debit_base/credit_base), jadi sah dijumlahkan.
 // Akun yang belum ada di COA tidak dikembalikan (bukan Rp 0 palsu).
 // ============================================================
-export const KAS_COA_CODES = ['1-1000', '1-1001'];
+// Urutan kode di sini = urutan kartu di dashboard (kiri ke kanan).
+// 1-1000 = Kas (tunai di tangan), 1-1004 = Kas Gudang.
+export const KAS_COA_CODES = ['1-1000', '1-1004'];
+
+// Akun kas yang TIDAK dibuatkan kartu sementara (dibaca juga, hanya untuk
+// catatan kecil di dashboard). Untuk memunculkan kembali: cukup pindahkan
+// kodenya ke KAS_COA_CODES di atas — tidak ada kode lain yang perlu diubah.
+export const KAS_HIDDEN_COA_CODES = ['1-1001'];
 
 export async function kasBalanceSummary() {
+  const kodeSemua = [...KAS_COA_CODES, ...KAS_HIDDEN_COA_CODES];
+
   const { data, error } = await supabase
     .from('v_account_balance')
     .select('code, name, balance')
-    .in('code', KAS_COA_CODES);
+    .in('code', kodeSemua);
   if (error) throw error;
 
   const rows = data || [];
-  // urutan mengikuti KAS_COA_CODES: Kas dulu, lalu Kas ATM
-  const items = KAS_COA_CODES
-    .map(code => rows.find(r => r.code === code))
-    .filter(Boolean)
-    .map(r => ({ code: r.code, name: r.name, balance: Number(r.balance || 0) }));
+  const ambil = code => rows.find(r => r.code === code);
+  const rapikan = r => ({ code: r.code, name: r.name, balance: Number(r.balance || 0) });
+
+  // urutan mengikuti KAS_COA_CODES: Kas dulu, lalu Kas Gudang
+  const items = KAS_COA_CODES.map(ambil).filter(Boolean).map(rapikan);
+  const hidden = KAS_HIDDEN_COA_CODES.map(ambil).filter(Boolean).map(rapikan);
 
   return {
     total: items.reduce((s, i) => s + i.balance, 0),
-    items
+    items,
+    hidden
   };
 }
 
