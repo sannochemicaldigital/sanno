@@ -366,7 +366,67 @@ export async function piutangPerPelanggan() {
 // ============================================================
 // TRIAL BALANCE
 // ============================================================
-export async function trialBalance({ from = null, to = null } = {}) {
+// ------------------------------------------------------------
+// v11.115 — Pembacaan baris jurnal DENGAN PAGINASI.
+// PostgREST memotong hasil di 1000 baris per permintaan. Tanpa paginasi,
+// Trial Balance diam-diam hanya menjumlah 1000 baris pertama (total tidak
+// balance, Laba Rugi & Neraca ikut salah). Halaman diambil paralel
+// (TB_CONCURRENCY sekaligus) memakai count exact dari permintaan pertama.
+// ------------------------------------------------------------
+const TB_PAGE = 1000;
+const TB_CONCURRENCY = 6;
+
+async function fetchJournalLinesPaged({ from = null, to = null, before = null } = {}) {
+  const build = withCount => {
+    let q = supabase
+      .from('journal_lines')
+      .select('account_id, debit_base, credit_base, journals!inner(journal_date)',
+        withCount ? { count: 'exact' } : {});
+    if (before) q = q.lt('journals.journal_date', before);
+    if (from)   q = q.gte('journals.journal_date', from);
+    if (to)     q = q.lte('journals.journal_date', to);
+    return q.order('id', { ascending: true });
+  };
+
+  const first = await build(true).range(0, TB_PAGE - 1);
+  if (first.error) throw first.error;
+  const rows = [...(first.data || [])];
+  const total = Number(first.count ?? rows.length);
+  if (!rows.length || rows.length < TB_PAGE || total <= TB_PAGE) return rows;
+
+  const offsets = [];
+  for (let off = TB_PAGE; off < total; off += TB_PAGE) offsets.push(off);
+
+  for (let i = 0; i < offsets.length; i += TB_CONCURRENCY) {
+    const batch = offsets.slice(i, i + TB_CONCURRENCY);
+    const res = await Promise.all(
+      batch.map(off => build(false).range(off, off + TB_PAGE - 1))
+    );
+    for (const r of res) {
+      if (r.error) throw r.error;
+      if (r.data && r.data.length) rows.push(...r.data);
+    }
+  }
+  return rows;
+}
+
+// ============================================================
+// TRIAL BALANCE (+ SALDO AWAL) — v11.115
+// ------------------------------------------------------------
+// Definisi saldo disamakan dengan Buku Besar supaya tidak lagi berbeda:
+//   Saldo Awal  = mutasi bersih SELURUH jurnal sebelum tanggal `from`
+//   Saldo Akhir = Saldo Awal + (Debit − Kredit periode)
+// Sebelumnya kolom "Saldo" hanya berisi mutasi periode. Contoh nyata
+// akun 1-1000: Buku Besar 13.425 (= 285.306.525 saldo awal − 285.293.100
+// mutasi) sedangkan Trial Balance menampilkan −285.293.100.
+//
+// Tanda mengikuti saldo normal akun (normal_balance D/K) seperti versi lama.
+// Field `balance` TETAP berisi mutasi periode karena dipakai labaRugi() dan
+// neraca(). Field baru: opening_balance / ending_balance.
+// withOpening:false dipakai Laba Rugi & Neraca (tidak butuh saldo awal,
+// supaya tidak menarik seluruh riwayat jurnal).
+// ============================================================
+export async function trialBalance({ from = null, to = null, withOpening = true } = {}) {
   const { data: accounts, error: aErr } = await supabase
     .from('accounts')
     .select('id, code, name, type, normal_balance')
@@ -374,28 +434,44 @@ export async function trialBalance({ from = null, to = null } = {}) {
     .order('code');
   if (aErr) throw aErr;
 
-  let q = supabase
-    .from('journal_lines')
-    .select('account_id, debit_base, credit_base, journals!inner(journal_date)');
-  if (from) q = q.gte('journals.journal_date', from);
-  if (to)   q = q.lte('journals.journal_date', to);
-  const { data: lines, error: lErr } = await q;
-  if (lErr) throw lErr;
+  const needOpening = withOpening && !!from;
 
-  const agg = {};
-  for (const l of lines) {
-    const k = l.account_id;
-    agg[k] = agg[k] || { d: 0, c: 0 };
-    agg[k].d += Number(l.debit_base);
-    agg[k].c += Number(l.credit_base);
+  const [periodLines, openingLines] = await Promise.all([
+    fetchJournalLinesPaged({ from, to }),
+    needOpening ? fetchJournalLinesPaged({ before: from }) : Promise.resolve([])
+  ]);
+
+  const agg = new Map();   // account_id -> { od, oc, d, c }
+  const bucket = id => {
+    let a = agg.get(id);
+    if (!a) { a = { od: 0, oc: 0, d: 0, c: 0 }; agg.set(id, a); }
+    return a;
+  };
+  for (const l of openingLines) {
+    const a = bucket(l.account_id);
+    a.od += Number(l.debit_base || 0);
+    a.oc += Number(l.credit_base || 0);
+  }
+  for (const l of periodLines) {
+    const a = bucket(l.account_id);
+    a.d += Number(l.debit_base || 0);
+    a.c += Number(l.credit_base || 0);
   }
 
   return accounts.map(a => {
-    const s = agg[a.id] || { d: 0, c: 0 };
-    const balance = a.normal_balance === 'D' ? (s.d - s.c) : (s.c - s.d);
+    const s = agg.get(a.id) || { od: 0, oc: 0, d: 0, c: 0 };
+    const sign = a.normal_balance === 'D' ? 1 : -1;
+    const openingBalance = sign * (s.od - s.oc);
+    const balance = sign * (s.d - s.c);
     return {
       code: a.code, name: a.name, type: a.type, normal_balance: a.normal_balance,
-      total_debit: s.d, total_credit: s.c, balance
+      opening_debit: s.od,
+      opening_credit: s.oc,
+      opening_balance: openingBalance,
+      total_debit: s.d,
+      total_credit: s.c,
+      balance,                                      // mutasi periode (kompatibel)
+      ending_balance: openingBalance + balance      // saldo akhir = saldo awal + mutasi
     };
   });
 }
@@ -517,7 +593,9 @@ export async function agingHutang({ asOf = null } = {}) {
 // LABA RUGI
 // ============================================================
 export async function labaRugi({ from = null, to = null } = {}) {
-  const tb = await trialBalance({ from, to });
+  // v11.115 — Laba Rugi hanya butuh MUTASI periode, jadi saldo awal
+  // tidak diambil (withOpening:false) supaya tidak menarik seluruh riwayat.
+  const tb = await trialBalance({ from, to, withOpening: false });
 
   const revenue  = tb.filter(r => r.type === 'revenue');
   const expense  = tb.filter(r => r.type === 'expense');
@@ -545,7 +623,9 @@ export async function labaRugi({ from = null, to = null } = {}) {
 // NERACA
 // ============================================================
 export async function neraca({ asOf = null } = {}) {
-  const tb = await trialBalance({ from: null, to: asOf });
+  // v11.115 — Neraca = posisi kumulatif s/d asOf (from null = seluruh riwayat),
+  // jadi saldo awal tidak perlu dihitung terpisah.
+  const tb = await trialBalance({ from: null, to: asOf, withOpening: false });
 
   const asset     = tb.filter(r => r.type === 'asset');
   const liability = tb.filter(r => r.type === 'liability');

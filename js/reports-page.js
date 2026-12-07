@@ -662,36 +662,47 @@ async function loadTrialBalance() {
   const tbody = document.getElementById('tbody-tb');
   const tfoot = document.getElementById('tfoot-tb');
   document.getElementById('tbPeriod').textContent = periodLabel(state.from, state.to);
-  tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   try {
     const rows = await trialBalance({ from: state.from, to: state.to });
-    let sumD = 0, sumC = 0;
+    let sumD = 0, sumC = 0, sumOpen = 0;
     tbody.innerHTML = rows.map(r => {
       sumD += Number(r.total_debit);
       sumC += Number(r.total_credit);
+      // v11.115 — Saldo Awal & Saldo Akhir sama definisinya dengan Buku Besar:
+      // Saldo Akhir = Saldo Awal + (Debit − Kredit periode).
+      sumOpen += Number(r.opening_debit || 0) - Number(r.opening_credit || 0);
       const badge = `<span class="badge-type badge-${r.type}">${r.type}</span>`;
-      const balCls = r.balance < 0 ? 'neg' : (r.balance > 0 ? 'pos' : '');
+      const saldoAwal = Number(r.opening_balance || 0);
+      const saldoAkhir = Number(r.ending_balance || 0);
+      const clsAwal = saldoAwal < 0 ? 'neg' : (saldoAwal > 0 ? 'pos' : '');
+      const clsAkhir = saldoAkhir < 0 ? 'neg' : (saldoAkhir > 0 ? 'pos' : '');
       return `
         <tr>
           <td data-label="Kode">${esc(r.code)}</td>
           <td data-label="Nama">${esc(r.name)}</td>
           <td data-label="Tipe">${badge}</td>
+          <td data-label="Saldo Awal" class="num ${clsAwal}">${fmt(saldoAwal)}</td>
           <td data-label="Debit" class="num">${fmt(r.total_debit)}</td>
           <td data-label="Kredit" class="num">${fmt(r.total_credit)}</td>
-          <td data-label="Saldo" class="num ${balCls}">${fmt(r.balance)}</td>
+          <td data-label="Saldo Akhir" class="num ${clsAkhir}">${fmt(saldoAkhir)}</td>
         </tr>`;
-    }).join('') || '<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Tidak ada data</td></tr>';
+    }).join('') || '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Tidak ada data</td></tr>';
 
+    // Baris TOTAL memakai basis Debit − Kredit (bukan saldo normal akun),
+    // jadi kolom Saldo Awal & Saldo Akhir bernilai 0 bila buku seimbang.
+    const selisih = sumD - sumC;
     tfoot.innerHTML = `
       <tr class="report-total">
-        <td colspan="3">TOTAL</td>
+        <td colspan="3">TOTAL (D−K)</td>
+        <td class="num">${fmt(sumOpen)}</td>
         <td class="num">${fmt(sumD)}</td>
         <td class="num">${fmt(sumC)}</td>
-        <td class="num">${fmt(sumD - sumC)}</td>
+        <td class="num ${selisih < 0 ? 'neg' : (selisih > 0 ? 'pos' : '')}">${fmt(selisih)}</td>
       </tr>`;
     state.lastData = { type: 'tb', rows };
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="6" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
     tfoot.innerHTML = '';
   }
 }
@@ -988,8 +999,13 @@ function exportCsv() {
   let headers = [], rows = [], filename = '';
   if (d.type === 'tb') {
     filename = 'trial-balance';
-    headers = ['Kode', 'Nama Akun', 'Tipe', 'Debit', 'Kredit', 'Saldo'];
-    rows = d.rows.map(r => [r.code, r.name, r.type, r.total_debit, r.total_credit, r.balance]);
+    // v11.115 — kolom Saldo Awal & Saldo Akhir (definisi sama dengan Buku Besar)
+    headers = ['Kode', 'Nama Akun', 'Tipe', 'Saldo Awal', 'Debit', 'Kredit', 'Saldo Akhir'];
+    rows = d.rows.map(r => [
+      r.code, r.name, r.type,
+      Number(r.opening_balance || 0), r.total_debit, r.total_credit,
+      Number(r.ending_balance || 0)
+    ]);
   } else if (d.type === 'cf') {
     filename = 'cashflow';
     headers = ['Tanggal', 'No. Jurnal', 'Akun', 'Deskripsi', 'Debit', 'Kredit'];
