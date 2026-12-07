@@ -296,17 +296,29 @@ export async function findPaymentJournalLinks(journalIds) {
 // ============================================================
 // REVERSAL JURNAL (guard periode di client)
 // ============================================================
-export async function reverseJournal(journalId) {
+// v11.113 — tanggal reversal bisa DIPILIH (parameter ke-2), default hari ini.
+// Alasan: koreksi input ganda bulan lalu harus bisa masuk ke PERIODE YANG SAMA
+// dengan jurnal yang salah (mis. jurnal salah tgl 20/11, reversal tgl 30/11),
+// supaya laba/rugi bulan itu bersih dan koreksi tidak "mengotori" bulan ini.
+// Guard: (a) format YYYY-MM-DD, (b) tidak boleh melewati hari ini,
+// (c) periode tanggal tujuan BELUM dikunci. Nomor jurnal ikut bulan tanggal itu.
+export async function reverseJournal(journalId, journalDate = null) {
   const original = await getJournal(journalId);
 
   if (original.reversed_by) {
     throw new Error('Jurnal ini sudah pernah di-reversal');
   }
 
-  // Cek periode: reversal selalu dibuat dengan tanggal hari ini
   const today = new Date().toISOString().slice(0, 10);
-  if (await isPeriodLocked(today)) {
-    throw new Error(`Periode ${today.slice(0,7)} sudah dikunci. Tidak bisa reversal.`);
+  const trxDate = String(journalDate || today).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trxDate)) {
+    throw new Error('Tanggal reversal tidak valid (format YYYY-MM-DD)');
+  }
+  if (trxDate > today) {
+    throw new Error(`Tanggal reversal (${trxDate}) tidak boleh melewati hari ini (${today})`);
+  }
+  if (await isPeriodLocked(trxDate)) {
+    throw new Error(`Periode ${trxDate.slice(0,7)} sudah dikunci. Tidak bisa reversal bertanggal ${trxDate}.`);
   }
 
   const reversedLines = original.lines.map(l => ({
@@ -330,11 +342,21 @@ export async function reverseJournal(journalId) {
     ) || 1
   }));
 
-  const ym = today.slice(0, 7).replace('-', '');
-  const { count } = await supabase
-    .from('journals').select('*', { count: 'exact', head: true })
+  // v11.113 — nomor jurnal ikut BULAN TANGGAL REVERSAL (bukan selalu hari ini).
+  // Diambil dari suffix TERBESAR pola polos JV-YYYYMM-NNNN saja; nomor
+  // JV-YYYYMM-DO-NNNN (v11.112) tidak ikut dihitung supaya tidak menabrak
+  // UNIQUE(journal_no).
+  const ym = trxDate.slice(0, 7).replace('-', '');
+  const { data: existingNos, error: noErr } = await supabase
+    .from('journals').select('journal_no')
     .like('journal_no', `JV-${ym}-%`);
-  const journal_no = `JV-${ym}-${String((count || 0) + 1).padStart(4, '0')}`;
+  if (noErr) throw noErr;
+  const plainRe = new RegExp(`^JV-${ym}-(\\d{4})$`);
+  const maxSeq = (existingNos || []).reduce((max, row) => {
+    const m = plainRe.exec(String(row.journal_no || ''));
+    return m ? Math.max(max, Number(m[1])) : max;
+  }, 0);
+  const journal_no = `JV-${ym}-${String(maxSeq + 1).padStart(4, '0')}`;
 
   const { data: { session } } = await supabase.auth.getSession();
   const userId = session?.user?.id ?? null;
@@ -343,7 +365,7 @@ export async function reverseJournal(journalId) {
     .from('journals')
     .insert({
       journal_no,
-      journal_date: today,
+      journal_date: trxDate,
       description: `Reversal dari ${original.journal_no}: ${original.description || ''}`.trim(),
       ref_no: original.ref_no,
       currency_code: original.currency_code,

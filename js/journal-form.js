@@ -6,10 +6,10 @@ import { listAccounts } from './accounts.js';
 import { listPartners } from './partners.js';
 import { listItems } from './items.js';
 import {
-  createJournal, listJournals, getRate,
+  createJournal, listJournals, getRate, isPeriodLocked,
   getJournal, updateJournal, reverseJournal, deleteJournal,
   pickHeaderCurrency, findPaymentJournalLinks
-} from './journals.js?v=11.66';
+} from './journals.js?v=11.113.1';
 import { getProfileDirectory } from './users.js';
 import { supabase } from './supabase-client.js';
 
@@ -42,6 +42,7 @@ const state = {
   lineCount: 0,
   editingId: null,
   editingNo: null,        // v11.58 — nomor jurnal yang sedang diedit (deteksi REC-*)
+  editingReversal: false, // v11.114 — true bila yang diedit adalah jurnal reversal
   // v11.34 — tautan dari halaman lain (Buku Besar)
   focusId: null,          // journals.id yang kartunya disorot
   cameFromLedger: false,  // ada ?back= -> form tidak auto-terbuka
@@ -49,6 +50,9 @@ const state = {
   journalQ: '',
   journalFrom: '',
   journalTo: '',
+  // v11.114 — superadmin boleh edit/hapus jurnal reversal (merapikan data dobel)
+  role: null,
+  isSuperadmin: false,
   perms: {
     create: false, edit: false, reversal: false, delete: false
   }
@@ -92,10 +96,17 @@ function currencyOptions(selected = BASE_CURRENCY) {
   await renderNav(document.getElementById('mainNav'), 'journal');
 
   // Muat permission
+  state.role = role;
+  state.isSuperadmin = String(role || '').toLowerCase() === 'superadmin';
   state.perms.create   = await hasPermission('finance.journal.create');
   state.perms.edit     = await hasPermission('finance.journal.edit');
   state.perms.reversal = await hasPermission('finance.journal.reversal');
   state.perms.delete   = await hasPermission('finance.journal.delete');
+
+  // v11.114 — superadmin selalu punya tombol (RPC juga memberi akses penuh)
+  if (state.isSuperadmin) {
+    state.perms.create = state.perms.edit = state.perms.reversal = state.perms.delete = true;
+  }
 
   // Kalau tidak punya permission create, sembunyikan form
   if (!state.perms.create) {
@@ -705,6 +716,7 @@ function resetForm() {
   state.lineCount = 0;
   state.editingId = null;
   state.editingNo = null;
+  state.editingReversal = false;   // v11.114
   state.rateCache = {};
   document.getElementById('formTitle').textContent = 'Jurnal Baru';
   document.getElementById('saveBtn').textContent = 'Simpan Jurnal';
@@ -789,6 +801,9 @@ async function onSubmit(e) {
       // invoice (historical_invoice_payments) untuk jurnal penerimaan REC-*.
       if (String(state.editingNo || '').startsWith('REC-')) {
         toast('✓ Jurnal diupdate — riwayat pembayaran invoice ikut disinkronkan');
+      } else if (state.editingReversal) {
+        // v11.114 — nomor jurnal reversal tidak diubah, hanya tanggal/isi baris.
+        toast('✓ Jurnal reversal diupdate (nomor jurnal tetap)');
       } else {
         toast('✓ Jurnal berhasil diupdate');
       }
@@ -971,10 +986,22 @@ async function renderJournals() {
           `</div>`
         : '';
 
-      const showEdit     = state.perms.edit     && !isReversed && !isReversal;
+      const showEdit     = state.perms.edit && (state.isSuperadmin || (!isReversed && !isReversal));
       const showReversal = state.perms.reversal && !isReversed && !isReversal;
       // Jurnal pembayaran: Hapus permanen ditiadakan (tidak menyinkronkan status).
-      const showDelete   = state.perms.delete   && !isReversal && !payLink;
+      // v11.114 — superadmin: Hapus juga tersedia untuk jurnal reversal & jurnal
+      // yang sudah di-reversal (RPC menghapus pasangannya sekaligus dan menolak
+      // bila jurnal masih dirujuk modul lain).
+      const showDelete   = state.perms.delete && !payLink && (state.isSuperadmin || !isReversal);
+
+      // v11.114 — keterangan khusus superadmin
+      const saNote = state.isSuperadmin && (isReversal || isReversed)
+        ? `<div style="margin-top:4px;font-size:12px;color:#1e40af;">Mode superadmin: jurnal ${isReversal
+              ? 'REVERSAL bisa diedit tanggalnya'
+              : 'sudah di-reversal bisa diedit'}; tombol <b>Hapus</b> menghapus ${isReversal
+              ? 'hanya jurnal reversal ini (jurnal asli kembali aktif)'
+              : 'jurnal ini <b>beserta jurnal reversal-nya</b>'}.</div>`
+        : '';
 
       const buttons = [];
       if (showEdit) buttons.push(
@@ -984,7 +1011,7 @@ async function renderJournals() {
         `<button class="btn btn-secondary" style="padding:4px 10px;font-size:12px;background:#fef3c7;color:#92400e;" data-reverse="${j.id}" data-no="${esc(j.journal_no)}">Reversal</button>`
       );
       if (showDelete) buttons.push(
-        `<button class="btn btn-danger" style="padding:4px 10px;font-size:12px;" data-delete="${j.id}" data-no="${esc(j.journal_no)}">Hapus</button>`
+        `<button class="btn btn-danger" style="padding:4px 10px;font-size:12px;" data-delete="${j.id}" data-no="${esc(j.journal_no)}" data-reversal="${isReversal ? 1 : 0}" data-reversed="${isReversed ? 1 : 0}">Hapus</button>`
       );
       if (payLink && payPageOk) buttons.push(
         `<a class="btn btn-secondary" href="${payLink === 'hutang' ? './hutang.html?tab=payment' : './piutang.html'}"
@@ -1004,6 +1031,7 @@ async function renderJournals() {
           <div><b>${esc(j.journal_no)}</b>${badge}${payBadge} — ${esc(j.description || '')}</div>
           <div class="meta">${j.journal_date}${cur} · Debit ${fmt(s.d)} · Kredit ${fmt(s.c)} · Input: ${creator}</div>
           ${payNote}
+          ${saNote}
           ${buttonsHtml}
         </div>`;
     }).join('') +
@@ -1020,7 +1048,10 @@ async function renderJournals() {
       btn.addEventListener('click', () => onReverse(Number(btn.dataset.reverse), btn.dataset.no));
     });
     wrap.querySelectorAll('[data-delete]').forEach(btn => {
-      btn.addEventListener('click', () => onDelete(Number(btn.dataset.delete), btn.dataset.no));
+      btn.addEventListener('click', () => onDelete(
+        Number(btn.dataset.delete), btn.dataset.no,
+        btn.dataset.reversal === '1', btn.dataset.reversed === '1'
+      ));
     });
   } catch (err) {
     wrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">Gagal muat: ${esc(err.message)}</div>`;
@@ -1033,6 +1064,7 @@ async function loadEdit(journalId) {
     const j = await getJournal(journalId);
     state.editingId = journalId;
     state.editingNo = j.journal_no || null;
+    state.editingReversal = !!j.reversal_of;   // v11.114
 
     const f = document.getElementById('form-journal');
     f.journal_date.value = j.journal_date;
@@ -1063,9 +1095,15 @@ async function loadEdit(journalId) {
     }
     recalcTotals();
 
-    document.getElementById('formTitle').textContent = j.journal_no && String(j.journal_no).startsWith('REC-')
+    const baseTitle = j.journal_no && String(j.journal_no).startsWith('REC-')
       ? `Edit Jurnal — ${j.journal_no} (penerimaan piutang: riwayat bayar invoice ikut diperbarui)`
       : `Edit Jurnal — ${j.journal_no}`;
+    // v11.114 — superadmin boleh mengedit jurnal reversal / yang sudah di-reversal
+    const extraTitle = state.isSuperadmin
+      ? (j.reversal_of ? ' · JURNAL REVERSAL (mode superadmin)'
+        : (j.reversed_by ? ' · sudah di-reversal (mode superadmin)' : ''))
+      : '';
+    document.getElementById('formTitle').textContent = baseTitle + extraTitle;
     document.getElementById('saveBtn').textContent = 'Update Jurnal';
     document.getElementById('cancelEditBtn').style.display = 'inline-block';
     f.scrollIntoView({ behavior: 'smooth' });
@@ -1074,16 +1112,50 @@ async function loadEdit(journalId) {
   }
 }
 
+// v11.113 — tanggal reversal bisa dipilih user (default hari ini).
+// Dipakai untuk koreksi yang harus masuk ke periode yang sama dengan jurnal salah
+// (mis. input ganda November → reversal bertanggal November, bukan hari ini).
+// Guard di UI: format, bukan tanggal masa depan, periode tujuan belum dikunci.
+// Guard akhir tetap di data layer (journals.js) + RPC periode.
 async function onReverse(journalId, journalNo) {
   if (!state.perms.reversal) { toast('Tidak ada akses reversal', true); return; }
-  if (!confirm(
-    `Reversal jurnal ${journalNo}?\n\n` +
-    `Sistem akan membuat jurnal balik otomatis. Jurnal asli tetap tersimpan ` +
-    `dengan tanda REVERSED.`
-  )) return;
+
+  const today = new Date().toISOString().slice(0, 10);
+  const input = prompt(
+    `Reversal jurnal ${journalNo}\n\n` +
+    `Tanggal jurnal reversal (format YYYY-MM-DD).\n` +
+    `Default hari ini: ${today}.\n\n` +
+    `Isi dengan tanggal di periode yang mau dikoreksi (mis. akhir bulan lalu) ` +
+    `supaya koreksi masuk ke periode yang sama — selama periodenya BELUM dikunci.`,
+    today
+  );
+  if (input === null) return;                       // user batal
+  const journalDate = String(input).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(journalDate)) {
+    toast('Format tanggal harus YYYY-MM-DD (contoh 2026-11-30)', true); return;
+  }
+  if (journalDate > today) {
+    toast('Tanggal reversal tidak boleh melewati hari ini', true); return;
+  }
+
   try {
-    const header = await reverseJournal(journalId);
-    toast(`✓ Reversal dibuat: ${header.journal_no}`);
+    if (await isPeriodLocked(journalDate)) {
+      toast(`Periode ${journalDate.slice(0,7)} sudah dikunci. Pilih tanggal di periode yang masih terbuka.`, true);
+      return;
+    }
+  } catch (err) {
+    toast('Gagal cek periode: ' + (err.message || err), true); return;
+  }
+
+  if (!confirm(
+    `Reversal jurnal ${journalNo} bertanggal ${journalDate}?\n\n` +
+    `Sistem akan membuat jurnal balik otomatis (nomor JV-${journalDate.slice(0,7).replace('-','')}-xxxx). ` +
+    `Jurnal asli tetap tersimpan dengan tanda REVERSED dan tidak diubah tanggalnya.`
+  )) return;
+
+  try {
+    const header = await reverseJournal(journalId, journalDate);
+    toast(`✓ Reversal dibuat: ${header.journal_no} (${header.journal_date})`);
     if (state.editingId === journalId) resetForm();
     await renderJournals();
   } catch (err) {
@@ -1091,7 +1163,7 @@ async function onReverse(journalId, journalNo) {
   }
 }
 
-async function onDelete(journalId, journalNo) {
+async function onDelete(journalId, journalNo, isReversal = false, isReversed = false) {
   if (!state.perms.delete) { toast('Tidak ada akses hapus jurnal', true); return; }
 
   // v11.66 — jurnal pembayaran hutang/piutang tidak boleh dihapus dari sini:
@@ -1126,14 +1198,25 @@ async function onDelete(journalId, journalNo) {
     return;
   }
 
+  // v11.114 — keterangan khusus jurnal reversal (superadmin)
+  const ketReversal = isReversal
+    ? `\n\nJurnal ini JURNAL REVERSAL. Yang dihapus hanya jurnal reversal;\n` +
+      `jurnal aslinya kembali aktif (bisa di-reversal ulang atau dibiarkan).`
+    : (isReversed
+      ? `\n\nJurnal ini SUDAH DI-REVERSAL. Jurnal reversal-nya IKUT DIHAPUS\n` +
+        `(dua jurnal hilang sekaligus) supaya tidak ada reversal tanpa jurnal asli.`
+      : '');
+
   if (!confirm(
-    `HAPUS PERMANEN jurnal ${journalNo}?\n\n` +
+    `HAPUS PERMANEN jurnal ${journalNo}?${ketReversal}\n\n` +
     `Tindakan ini tidak bisa dibatalkan. Untuk koreksi normal, gunakan Reversal.`
   )) return;
   if (!confirm(`Konfirmasi sekali lagi: hapus permanen ${journalNo}?`)) return;
   try {
     await deleteJournal(journalId);
-    toast(`✓ Jurnal ${journalNo} dihapus permanen`);
+    toast(isReversed
+      ? `✓ Jurnal ${journalNo} + reversal-nya dihapus permanen`
+      : `✓ Jurnal ${journalNo} dihapus permanen`);
     if (state.editingId === journalId) resetForm();
     // jurnal yang disorot sudah tidak ada -> hentikan penyorotan
     if (Number(state.focusId) === Number(journalId)) state.focusId = null;
