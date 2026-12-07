@@ -255,19 +255,26 @@
     // RENDER PER TIPE
     // ============================================================
     function renderTrialBalance(rows) {
-      let sumD = 0, sumC = 0;
+      // v11.115 — kolom Saldo Awal & Saldo Akhir (definisi sama dengan Buku Besar):
+      // Saldo Akhir = Saldo Awal + Debit − Kredit.
+      let sumD = 0, sumC = 0, sumOpen = 0;
       const body = rows.map(r => {
         sumD += Number(r.total_debit);
         sumC += Number(r.total_credit);
-        const balCls = r.balance < 0 ? 'neg' : (r.balance > 0 ? 'pos' : '');
+        sumOpen += Number(r.opening_debit || 0) - Number(r.opening_credit || 0);
+        const awal = Number(r.opening_balance || 0);
+        const akhir = Number(r.ending_balance || 0);
+        const clsAwal = awal < 0 ? 'neg' : (awal > 0 ? 'pos' : '');
+        const clsAkhir = akhir < 0 ? 'neg' : (akhir > 0 ? 'pos' : '');
         return `
           <tr>
             <td>${esc(r.code)}</td>
             <td>${esc(r.name)}</td>
             <td>${esc(r.type)}</td>
+            <td class="num ${clsAwal}">${fmt(awal)}</td>
             <td class="num">${fmt(r.total_debit)}</td>
             <td class="num">${fmt(r.total_credit)}</td>
-            <td class="num ${balCls}">${fmt(r.balance)}</td>
+            <td class="num ${clsAkhir}">${fmt(akhir)}</td>
           </tr>`;
       }).join('');
 
@@ -275,24 +282,31 @@
         <table class="report-table">
           <thead>
             <tr>
-              <th style="width:80px;">Kode</th>
+              <th style="width:64px;">Kode</th>
               <th>Nama Akun</th>
-              <th style="width:80px;">Tipe</th>
-              <th class="num" style="width:110px;">Debit</th>
-              <th class="num" style="width:110px;">Kredit</th>
-              <th class="num" style="width:110px;">Saldo</th>
+              <th style="width:64px;">Tipe</th>
+              <th class="num" style="width:96px;">Saldo Awal</th>
+              <th class="num" style="width:92px;">Debit</th>
+              <th class="num" style="width:92px;">Kredit</th>
+              <th class="num" style="width:96px;">Saldo Akhir</th>
             </tr>
           </thead>
-          <tbody>${body || '<tr><td colspan="6" class="empty">Tidak ada data</td></tr>'}</tbody>
+          <tbody>${body || '<tr><td colspan="7" class="empty">Tidak ada data</td></tr>'}</tbody>
           <tfoot>
             <tr>
-              <td colspan="3">TOTAL</td>
+              <td colspan="3">TOTAL (D−K)</td>
+              <td class="num">${fmt(sumOpen)}</td>
               <td class="num">${fmt(sumD)}</td>
               <td class="num">${fmt(sumC)}</td>
               <td class="num">${fmt(sumD - sumC)}</td>
             </tr>
           </tfoot>
-        </table>`;
+        </table>
+        <div style="margin-top:8px;font-size:9px;color:#6b7280;">
+          Saldo Awal = saldo sebelum tanggal awal periode. Debit/Kredit = mutasi periode.
+          Saldo Akhir = Saldo Awal + Debit − Kredit (sama dengan Saldo Akhir di Buku Besar).
+          Baris TOTAL memakai basis Debit − Kredit sehingga bernilai 0 bila buku seimbang.
+        </div>`;
     }
 
     function renderCashflow(summary, rows) {

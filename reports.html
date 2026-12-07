@@ -73,14 +73,23 @@
                 <th>Kode</th>
                 <th>Nama Akun</th>
                 <th>Tipe</th>
+                <th class="num">Saldo Awal</th>
                 <th class="num">Debit</th>
                 <th class="num">Kredit</th>
-                <th class="num">Saldo</th>
+                <th class="num">Saldo Akhir</th>
               </tr>
             </thead>
             <tbody id="tbody-tb"></tbody>
             <tfoot id="tfoot-tb"></tfoot>
           </table>
+        </div>
+        <!-- v11.115: penjelasan definisi supaya tidak lagi rancu dengan Buku Besar -->
+        <div style="margin-top:10px;font-size:12px;color:#6b7280;line-height:1.5;">
+          <b>Saldo Awal</b> = saldo akun dari seluruh jurnal sebelum tanggal awal periode.
+          <b>Debit</b>/<b>Kredit</b> = mutasi periode terpilih.
+          <b>Saldo Akhir</b> = Saldo Awal + Debit − Kredit (angka ini sama dengan
+          <i>Saldo Akhir</i> di Buku Besar). Baris <b>TOTAL (D−K)</b> memakai basis
+          Debit − Kredit sehingga bernilai 0 bila buku seimbang.
         </div>
       </div>
     </section>
@@ -271,6 +280,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/reports-page.js?v=11.104"></script>
+  <script type="module" src="./js/reports-page.js?v=11.115"></script>
 </body>
 </html>
