@@ -9,7 +9,7 @@ import {
 } from './approval.js';
 import { getVendorRequestInfo } from './payment-request.js';
 
-const BUILD = 'v11.76.0';
+const BUILD = 'v11.124';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -26,6 +26,53 @@ function esc(s) {
 }
 function fmt(n) { return 'Rp ' + Number(n || 0).toLocaleString('id-ID'); }
 function fmtNum(n) { return Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 }); }
+
+// ============================================================
+// v11.124 — SO multi-valuta (USD).
+// Nominal SO ditampilkan dalam mata uangnya sendiri (grand_total), sedangkan
+// nilai rupiah setara memakai grand_total_idr yang dihitung RPC (v11.121).
+// Approver WAJIB melihat kurs: jangan approve SO USD tanpa tahu kursnya.
+// ============================================================
+function soCur(so) {
+  const c = String(so?.currency || 'IDR').trim().toUpperCase();
+  return c === 'USD' ? 'USD' : 'IDR';
+}
+function fmtCur(n, cur = 'IDR') {
+  const v = Number(n || 0);
+  if (String(cur || 'IDR').trim().toUpperCase() === 'USD') {
+    return 'USD ' + v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  return 'Rp ' + v.toLocaleString('id-ID');
+}
+function fmtKurs(n) {
+  return 'Rp ' + Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 4 });
+}
+function curBadge(so) {
+  const cur = soCur(so);
+  if (cur !== 'USD') return '';
+  const exp = so.is_export
+    ? ' <span style="background:#ede9fe;color:#5b21b6;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">EKSPOR</span>'
+    : '';
+  return ` <span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">USD</span>${exp}`;
+}
+// Baris kecil "kurs + setara rupiah" untuk SO valas.
+// grand_total_idr = 0 (data lama) → hitung sendiri grand_total × kurs.
+function idrEquiv(so) {
+  const v = Number(so?.grand_total_idr || 0);
+  if (v) return v;
+  return Number(so?.grand_total || 0) * Number(so?.exchange_rate || 1);
+}
+function kursInfoHtml(so) {
+  if (soCur(so) !== 'USD') return '';
+  return `<div style="color:#6b7280;font-size:11px;white-space:nowrap;">@ ${fmtKurs(so.exchange_rate)} · ${fmt(idrEquiv(so))}</div>`;
+}
+// Label singkat untuk dialog confirm/prompt: "SO-… (USD 11,10 @ Rp 18.263)".
+function soLabel(so) {
+  if (!so?.so_no) return 'SO ini';
+  if (soCur(so) !== 'USD') return String(so.so_no);
+  const usd = Number(so.grand_total || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
+  return `${so.so_no} (USD ${usd} @ ${fmtKurs(so.exchange_rate)})`;
+}
 function fmtDate(iso) {
   if (!iso) return '—';
   const p = String(iso).slice(0, 10).split('-');
@@ -154,6 +201,8 @@ async function renderList() {
     };
 
     wrap.innerHTML = filtered.map(so => {
+      // v11.124 — nominal & setara rupiah mengikuti mata uang SO.
+      const cur = soCur(so);
       const buttons = [];
       if (so.status === 'pending_approval') {
         const financeApproved = so.approved_finance_at != null;
@@ -187,11 +236,12 @@ async function renderList() {
         <div class="journal-list-item" data-so-id="${so.id}">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
-              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}<br>
+              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${curBadge(so)}<br>
               <span style="font-size:13px;">${esc(so.partners?.name || '')} · ${esc(so.profiles?.full_name || so.profiles?.email || '')}</span>
             </div>
             <div style="text-align:right;font-size:13px;">
-              <div>${fmt(so.grand_total)}</div>
+              <div>${fmtCur(so.grand_total, cur)}</div>
+              ${kursInfoHtml(so)}
               <div style="color:#6b7280;font-size:12px;">${so.so_date}</div>
             </div>
           </div>
@@ -230,6 +280,9 @@ async function toggleDetail(soId, btn) {
   const panel = document.querySelector(`[data-so-detail="${soId}"]`);
   if (!panel) return;
 
+  // v11.124 — header SO (mata uang & kurs) ikut dikirim ke panel detail.
+  const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
+
   // Kalau sudah terbuka → tutup
   if (panel.style.display !== 'none') {
     panel.style.display = 'none';
@@ -243,7 +296,7 @@ async function toggleDetail(soId, btn) {
 
   // Kalau sudah ada cache → render dari cache
   if (linesCache[soId]?.lines) {
-    renderDetailPanel(panel, linesCache[soId].lines);
+    renderDetailPanel(panel, linesCache[soId].lines, so);
     return;
   }
 
@@ -252,13 +305,16 @@ async function toggleDetail(soId, btn) {
   try {
     const lines = await getSOLines(soId);
     linesCache[soId] = { lines };
-    renderDetailPanel(panel, lines);
+    renderDetailPanel(panel, lines, so);
   } catch (err) {
     panel.innerHTML = `<div style="color:#b91c1c;font-size:12px;">Gagal load detail: ${esc(err.message)}</div>`;
   }
 }
 
-function renderDetailPanel(panel, lines) {
+function renderDetailPanel(panel, lines, so = {}) {
+  // v11.124 — semua nominal baris dicetak dalam mata uang SO.
+  const cur = soCur(so);
+  const money = n => fmtCur(n, cur);
   if (!lines.length) {
     panel.innerHTML = '<div style="color:#9ca3af;font-size:12px;">Tidak ada line.</div>';
     return;
@@ -284,9 +340,9 @@ function renderDetailPanel(panel, lines) {
       </div>`);
 
   const rows = lines.map(l => {
-    const plPrice = l.price_list_price != null ? fmt(l.price_list_price) : '—';
-    const plEff   = l.price_list_effective_price != null ? fmt(l.price_list_effective_price) : '—';
-    const soEff   = l.so_effective_price != null ? fmt(l.so_effective_price) : fmt(l.unit_price);
+    const plPrice = l.price_list_price != null ? money(l.price_list_price) : '—';
+    const plEff   = l.price_list_effective_price != null ? money(l.price_list_effective_price) : '—';
+    const soEff   = l.so_effective_price != null ? money(l.so_effective_price) : money(l.unit_price);
     const diff    = Number(l.price_diff || 0);
     const diffPct = Number(l.price_diff_pct || 0);
     const hasDiff = l.price_diff != null && Math.abs(diff) > 0.01;
@@ -296,7 +352,7 @@ function renderDetailPanel(panel, lines) {
       const color = diff < 0 ? '#b91c1c' : '#059669';
       const sign = diff > 0 ? '+' : '';
       diffHtml = `<span style="color:${color};font-weight:600;white-space:nowrap;">
-        ${sign}${fmt(diff)} (${sign}${diffPct.toFixed(2)}%)
+        ${sign}${money(diff)} (${sign}${diffPct.toFixed(2)}%)
       </span>`;
     }
 
@@ -332,6 +388,16 @@ function renderDetailPanel(panel, lines) {
   }).join('');
 
   panel.innerHTML = `
+    ${cur === 'USD' ? `
+    <div style="background:#eef2ff;color:#312e81;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.7;">
+      <b>Mata uang: USD</b>${so.is_export ? ' · <b>Ekspor (PPN 0%)</b>' : ''}
+      · Kurs transaksi <b>${fmtKurs(so.exchange_rate)}</b><br>
+      Penjualan ${money(so.total_amount)}
+      · PPN ${so.is_export ? '0%' : `${Number(so.ppn_rate || 0)}%`} ${money(so.ppn_amount)}
+      · Grand total <b>${money(so.grand_total)}</b>
+      · Setara rupiah <b>${fmt(idrEquiv(so))}</b>
+      <div style="font-size:11px;color:#4338ca;">Harga di bawah ini dalam USD. Jurnal DO memakai kurs di atas untuk nilai rupiah (base).</div>
+    </div>` : ''}
     ${warningBanner}
     <div style="overflow-x:auto;">
       <table style="width:100%;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;">
@@ -357,7 +423,14 @@ function renderDetailPanel(panel, lines) {
 // ============================================================
 async function onApprove(soId) {
   if (!perms.approve) { toast('Tidak ada akses approve', true); return; }
-  if (!confirm('Approve SO ini?')) return;
+  // v11.124 — SO valas: approver harus sadar kurs yang dipakai jurnal.
+  const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
+  const msg = soCur(so) === 'USD'
+    ? `Approve ${soLabel(so)}?\n\nTotal ${fmtCur(so.grand_total, 'USD')} = ${fmt(idrEquiv(so))}`
+      + `${so.is_export ? '\nEkspor: PPN 0%' : `\nPPN ${Number(so.ppn_rate || 0)}% = ${fmtCur(so.ppn_amount, 'USD')}`}`
+      + '\n\nJurnal DO akan dinilai rupiah (base) memakai kurs ini.'
+    : 'Approve SO ini?';
+  if (!confirm(msg)) return;
   try {
     const newStatus = await approveSO(soId);
     if (newStatus === 'approved') {
@@ -375,7 +448,8 @@ async function onApprove(soId) {
 
 async function onReject(soId) {
   if (!perms.reject) { toast('Tidak ada akses reject', true); return; }
-  const reason = prompt('Alasan reject:');
+  const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
+  const reason = prompt(`Alasan reject ${soLabel(so)}:`);
   if (!reason) return;
   try {
     await rejectSO(soId, reason);
@@ -389,7 +463,8 @@ async function onReject(soId) {
 
 async function onVoid(soId) {
   if (!perms.void) { toast('Tidak ada akses void', true); return; }
-  const reason = prompt('Alasan void (barang belum keluar):');
+  const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
+  const reason = prompt(`Alasan void ${soLabel(so)} (barang belum keluar):`);
   if (!reason) return;
   try {
     await voidSO(soId, reason);

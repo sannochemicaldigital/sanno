@@ -6,7 +6,11 @@ import { supabase } from './supabase-client.js';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
 }[c]));
-const fmt = n => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
+// v11.124 — DO dari SO valas: harga baris mengikuti mata uang SO (bukan Rp).
+const fmtCur = (n, cur = 'IDR') => String(cur || 'IDR').trim().toUpperCase() === 'USD'
+  ? 'USD ' + Number(n || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  : 'Rp ' + Number(n || 0).toLocaleString('id-ID');
+const fmtKurs = n => 'Rp ' + Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 4 });
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -50,7 +54,7 @@ function toast(msg, isError = false) {
     .select(`
       id, do_no, do_date, status, so_id,
       sales_orders!inner(
-        id, so_no,
+        id, so_no, currency, exchange_rate,
         partners!inner(name)
       )
     `)
@@ -76,10 +80,19 @@ function toast(msg, isError = false) {
   if (e2) { alert('Gagal load lines: ' + e2.message); return; }
 
   // Header info
+  // v11.124 — tandai DO valas + kursnya (harga di tabel dalam mata uang SO).
+  const soCurCode = String(doData.sales_orders.currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
+  const soKursVal = Number(doData.sales_orders.exchange_rate || 1) || 1;
   document.getElementById('doInfo').innerHTML = `
     <b>${esc(doData.do_no)}</b> · SO ${esc(doData.sales_orders.so_no)} ·
     ${esc(doData.sales_orders.partners.name)} ·
     <span style="color:#6b7280;">Tanggal: ${esc(doData.do_date)}</span>
+    ${soCurCode === 'USD'
+      ? `<div style="margin-top:4px;font-size:12px;color:#1e40af;font-weight:600;">
+           Mata uang SO: USD · Kurs transaksi: ${fmtKurs(soKursVal)}/USD
+           <span style="font-weight:400;color:#6b7280;">(harga di tabel dalam USD)</span>
+         </div>`
+      : ''}
   `;
 
   // State
@@ -127,7 +140,7 @@ function toast(msg, isError = false) {
                style="width:100%;padding:6px 8px;border:1px solid #d0d5dd;border-radius:5px;font-size:12px;">
       </td>
       <td class="num">${l.qty.toLocaleString('id-ID')}</td>
-      <td class="num">${fmt(l.unit_price)}</td>
+      <td class="num">${fmtCur(l.unit_price, soCurCode)}</td>
     </tr>
   `).join('');
 
