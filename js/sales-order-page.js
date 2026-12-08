@@ -50,7 +50,12 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // memilih kalau hasilnya tepat satu. Nilai form tetap dari <select>.
 // v11.94.2 — setSOShipAddress diimpor DINAMIS (bukan statis) supaya halaman SO
 // tidak mati kalau js/sales-order.js di server masih versi lama.
-const BUILD = 'v11.94.2';
+// v11.124 — FORM MATA UANG (SO USD). Form punya pilihan IDR/USD, kurs transaksi,
+// dan opsi "Ekspor (PPN 0%)". Aturan pemilik (Opsi A): kurs default = kurs KMK
+// (tabel tax_exchange_rates via js/tax-rates.js) untuk tanggal SO, dan form
+// memberi PERINGATAN kalau kurs transaksi berbeda dari KMK. Harga baris, total,
+// dan PPN diisi dalam mata uang SO; setara rupiah hanya ditampilkan sebagai info.
+const BUILD = 'v11.124';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -70,6 +75,11 @@ const state = {
   lineCount: 0,
   editingId: null,
   ppnRate: 11,
+  currency: 'IDR',          // v11.124 — mata uang SO (IDR | USD)
+  isExport: false,          // v11.124 — ekspor: PPN 0% (hanya SO USD)
+  kursKmk: null,            // v11.124 — kurs KMK (tax_exchange_rates) tgl SO
+  kursKmkDate: null,        // v11.124 — tanggal berlaku KMK yang dipakai
+  kursKmkError: null,       // v11.124 — pesan bila tabel KMK belum bisa dibaca
   role: null,
   perms: { create: false, edit: false, submit: false, cancel: false }
 };
@@ -89,6 +99,26 @@ function esc(s) {
   }[c]));
 }
 function fmt(n) { return 'Rp ' + Number(n || 0).toLocaleString('id-ID'); }
+// v11.124 — format uang mengikuti mata uang SO yang sedang dipilih.
+// Angka tetap diformat gaya Indonesia (titik ribuan, koma desimal).
+function fmtCur(n, cur = state.currency) {
+  const v = Number(n || 0);
+  if (String(cur || 'IDR').trim().toUpperCase() === 'USD') {
+    return 'USD ' + v.toLocaleString('id-ID', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+  }
+  return 'Rp ' + v.toLocaleString('id-ID');
+}
+function isUsdMode() { return state.currency === 'USD'; }
+function fmtKurs(n) {
+  return 'Rp ' + Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 4 });
+}
+// Kurs transaksi yang sedang diketik operator (0 = belum diisi).
+function kursTransaksi() {
+  return Number(document.getElementById('soKurs')?.value) || 0;
+}
 function fmtDate(d) {
   if (!d) return '—';
   return new Date(d).toLocaleDateString('id-ID', {
@@ -295,6 +325,66 @@ function updatePackHint(tr) {
     document.getElementById('addLineBtn').addEventListener('click', () => addLine());
     document.getElementById('cancelBtn').addEventListener('click', resetForm);
     document.getElementById('form-so').addEventListener('submit', onSubmit);
+    // v11.124 — mata uang, kurs & opsi ekspor.
+    // Ganti mata uang → kurs dikosongkan lalu diisi ulang dari KMK (IDR: nol).
+    const curSelEl = document.getElementById('soCurrency');
+    if (curSelEl) {
+      curSelEl.addEventListener('change', async () => {
+        const curBaru = String(curSelEl.value || 'IDR').trim().toUpperCase();
+        const rowsHarga = [...document.querySelectorAll('#soLines .so-line-row')]
+          .filter(r => (Number(r.querySelector('.line-price')?.value) || 0) > 0);
+
+        // Harga IDR dan USD tidak bisa dikonversi otomatis (beda price list).
+        // Tawarkan: kosongkan harga & ambil ulang dari price list mata uang baru.
+        let kosongkan = false;
+        if (rowsHarga.length) {
+          kosongkan = confirm(`Mata uang diganti ke ${curBaru}. Harga ${rowsHarga.length} baris masih dalam mata uang lama.`
+            + `\n\nOK = kosongkan harga & ambil ulang dari price list ${curBaru}.`
+            + '\nBatal = biarkan harga apa adanya (periksa manual).');
+        }
+        if (kosongkan) {
+          rowsHarga.forEach(r => {
+            r.querySelector('.line-price').value = '';
+            r.dataset.hasPrice = 'false';
+            delete r.dataset.plPrice;
+            delete r.dataset.plDiscount;
+            delete r.dataset.plEffective;
+            delete r.dataset.unitPriceHint;
+          });
+        }
+
+        await syncCurrencyUI({ resetKurs: true });
+
+        if (kosongkan) {
+          document.querySelectorAll('#soLines .so-line-row .line-item').forEach(sel => {
+            if (sel.value) sel.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+        }
+        recalcTotals();
+      });
+    }
+    const kursElInit = document.getElementById('soKurs');
+    if (kursElInit) {
+      kursElInit.addEventListener('input', () => {
+        renderKursHint();
+        recalcTotals();
+      });
+    }
+    const expElInit = document.getElementById('soIsExport');
+    if (expElInit) {
+      expElInit.addEventListener('change', () => {
+        state.isExport = !!expElInit.checked;
+        recalcTotals();
+      });
+    }
+    const dateElInit = document.querySelector('[name=so_date]');
+    if (dateElInit) {
+      // Tanggal SO menentukan kurs KMK yang berlaku → ambil ulang saat diubah.
+      dateElInit.addEventListener('change', () => {
+        if (isUsdMode()) applyCurrencyUI({ resetKurs: true });
+      });
+    }
+    applyCurrencyUI();
     // v11.93.1 — ganti lokasi kirim: catatan alamat + pratinjau ikut berubah.
     // Dipasang dengan penjaga supaya halaman lama (cache) tidak ikut rusak.
     const shipSelEl = document.getElementById('soShipAddr');
@@ -781,7 +871,8 @@ async function onItemChange(e) {
   }
 
   try {
-    const pl = await getPriceForItem(itemId);
+    // v11.124 — harga price list mengikuti mata uang SO (IDR / USD).
+    const pl = await getPriceForItem(itemId, state.currency);
     const plPriceEl = tr.querySelector('.pl-readonly');
     const priceEl = tr.querySelector('.line-price');
 
@@ -805,8 +896,8 @@ async function onItemChange(e) {
     // Harga PL ditampilkan per SATUAN YANG DIPILIH di baris ini.
     const plUnit = targetListPricePerUnit(tr);
     tr.dataset.unitPriceHint = String(plUnit);
-    plPriceEl.value = fmt(plUnit);
-    plPriceEl.title = `Harga: ${fmt(pl.price)} per ${tr.dataset.baseUnit || 'satuan'} · Diskon: ${pl.discount_pct}%`;
+    plPriceEl.value = fmtCur(plUnit);
+    plPriceEl.title = `Harga: ${fmtCur(pl.price)} per ${tr.dataset.baseUnit || 'satuan'} · Diskon: ${pl.discount_pct}%`;
 
     if (!priceEl.value || Number(priceEl.value) === 0) {
       priceEl.value = plUnit;
@@ -889,10 +980,10 @@ function onUnitChange(tr) {
       tr.dataset.unitPriceHint = String(newHint);
       const plEl = tr.querySelector('.pl-readonly');
       const baseUnit = tr.dataset.baseUnit || 'satuan';
-      plEl.value = fmt(newHint);
+      plEl.value = fmtCur(newHint);
       plEl.title = factor === 1
-        ? `Harga price list: ${fmt(Number(tr.dataset.plEffective))} per ${baseUnit}`
-        : `Harga price list ${fmt(Number(tr.dataset.plEffective))} per ${baseUnit} × ${fmtNum(factor, 4)} = ${fmt(newHint)} per ${tr.dataset.packLabel}`;
+        ? `Harga price list: ${fmtCur(Number(tr.dataset.plEffective))} per ${baseUnit}`
+        : `Harga price list ${fmtCur(Number(tr.dataset.plEffective))} per ${baseUnit} × ${fmtNum(factor, 4)} = ${fmtCur(newHint)} per ${tr.dataset.packLabel}`;
       if (!price || Math.abs(price - prevHint) < 0.01) priceEl.value = newHint;
     } else if (price > 0) {
       priceEl.value = Math.round((price * prevFactor / factor) * 100) / 100;
@@ -921,12 +1012,12 @@ function recalcLine(tr) {
   const effBase = priceBase * (1 - disc / 100);
 
   const effEl = tr.querySelector('.line-eff');
-  effEl.value = eff > 0 ? fmt(eff) : '0';
+  effEl.value = eff > 0 ? fmtCur(eff) : '0';
   if (eff > 0) {
     const baseUnit = tr.dataset.baseUnit || 'satuan';
     effEl.title = factor === 1
-      ? `Harga efektif ${fmt(eff)} per ${baseUnit}`
-      : `Harga efektif ${fmt(eff)} per ${tr.dataset.packLabel} = ${fmt(effBase)} per ${baseUnit}`;
+      ? `Harga efektif ${fmtCur(eff)} per ${baseUnit}`
+      : `Harga efektif ${fmtCur(eff)} per ${tr.dataset.packLabel} = ${fmtCur(effBase)} per ${baseUnit}`;
   } else {
     effEl.removeAttribute('title');
   }
@@ -964,13 +1055,13 @@ function recalcLine(tr) {
     badgeEl.textContent = `−${Math.abs(diffPct).toFixed(1)}%`;
     badgeEl.className = 'so-badge pending';
     badgeEl.style.display = 'inline-block';
-    badgeEl.title = `Di bawah price list: ${fmt(diff)} (${diffPct.toFixed(2)}%). Butuh approval.`;
+    badgeEl.title = `Di bawah price list: ${fmtCur(diff)} (${diffPct.toFixed(2)}%). Butuh approval.`;
     reasonEl.disabled = false;
   } else {
     badgeEl.textContent = `+${diffPct.toFixed(1)}%`;
     badgeEl.className = 'so-badge pending';
     badgeEl.style.display = 'inline-block';
-    badgeEl.title = `Di atas price list: ${fmt(diff)} (${diffPct.toFixed(2)}%). Butuh approval.`;
+    badgeEl.title = `Di atas price list: ${fmtCur(diff)} (${diffPct.toFixed(2)}%). Butuh approval.`;
     reasonEl.disabled = false;
   }
 }
@@ -1017,6 +1108,129 @@ function collectLines() {
 }
 
 // ============================================================
+// v11.124 — MATA UANG, KURS, & PPN EKSPOR  (SQL-v11.120 / v11.122)
+// ============================================================
+// Aturan pemilik (Opsi A):
+//   - Kurs default SO = kurs KMK (tabel public.tax_exchange_rates) untuk
+//     tanggal SO; KMK diisi manual di Rekonsiliasi Bank → tab "Kurs Pajak (KMK)".
+//   - Operator BOLEH mengubah kurs transaksi, tetapi form WAJIB memperingatkan
+//     bahwa PPN (akun 2-1300) dan base jurnal akan ikut kurs transaksi, bukan KMK.
+//   - "Ekspor (PPN 0%)" hanya untuk SO USD.
+async function muatKursKmk() {
+  const soDate = document.querySelector('[name=so_date]')?.value || null;
+  state.kursKmk = null;
+  state.kursKmkDate = null;
+  state.kursKmkError = null;
+  try {
+    // Import dinamis: kalau js/tax-rates.js belum ter-deploy, form SO tetap hidup
+    // (kurs diisi manual, dengan peringatan bahwa KMK tidak terbaca).
+    const mod = await import('./tax-rates.js');
+    if (typeof mod.getTaxRate !== 'function') {
+      throw new Error('js/tax-rates.js belum punya getTaxRate');
+    }
+    const kmk = await mod.getTaxRate('USD', soDate);
+    if (kmk && kmk.rate_to_idr) {
+      state.kursKmk = Number(kmk.rate_to_idr);
+      state.kursKmkDate = kmk.rate_date || null;
+    }
+  } catch (err) {
+    console.error('muatKursKmk:', err);
+    state.kursKmkError = err?.message || String(err);
+  }
+}
+
+// Kotak peringatan di bawah grid form (#kursHint).
+function renderKursHint() {
+  const el = document.getElementById('kursHint');
+  if (!el) return;
+  if (!isUsdMode()) {
+    el.style.display = 'none';
+    el.innerHTML = '';
+    return;
+  }
+  const kurs = kursTransaksi();
+  const kmk = state.kursKmk;
+  el.style.display = '';
+
+  if (!kurs) {
+    el.style.background = '#fef3c7';
+    el.style.color = '#92400e';
+    el.innerHTML = 'Kurs USD belum diisi. Isi <b>kurs transaksi</b> (rupiah per 1 USD) — sebaiknya sama dengan kurs KMK.';
+    return;
+  }
+  if (!kmk) {
+    el.style.background = '#fee2e2';
+    el.style.color = '#991b1b';
+    el.innerHTML = state.kursKmkError
+      ? `Kurs KMK tidak bisa dibaca (${esc(state.kursKmkError)}). PPN & base jurnal akan memakai kurs transaksi ${fmtKurs(kurs)}.`
+      : `Kurs KMK USD untuk tanggal ini belum ada di database. PPN & base jurnal akan memakai kurs transaksi ${fmtKurs(kurs)} — lengkapi KMK supaya nilai PPN = SPT.`;
+    return;
+  }
+  if (Math.abs(kurs - kmk) < 0.005) {
+    el.style.background = '#d1fae5';
+    el.style.color = '#065f46';
+    el.innerHTML = `✓ Kurs transaksi = kurs KMK ${fmtKurs(kmk)} (berlaku ${fmtDate(state.kursKmkDate)}). PPN & base jurnal memakai kurs ini.`;
+    return;
+  }
+  const selisih = kurs - kmk;
+  el.style.background = '#fef3c7';
+  el.style.color = '#92400e';
+  el.innerHTML = `⚠ Kurs transaksi ${fmtKurs(kurs)} BERBEDA dari kurs KMK ${fmtKurs(kmk)} (berlaku ${fmtDate(state.kursKmkDate)}; selisih ${selisih > 0 ? '+' : '−'}${fmtKurs(Math.abs(selisih))}). `
+    + 'PPN yang dipungut dan base jurnal akan memakai <b>kurs transaksi</b>, bukan KMK — nilai PPN di SPT bisa berbeda.';
+}
+
+// Sinkronkan seluruh UI sesuai mata uang terpilih + ambil kurs KMK bila USD.
+// resetKurs=true → kurs transaksi diisi ulang dari KMK (dipakai saat mata uang
+// atau tanggal SO berubah, dan saat form di-reset).
+async function syncCurrencyUI({ resetKurs = false } = {}) {
+  const selCur = document.getElementById('soCurrency');
+  if (!selCur) return;
+  state.currency = String(selCur.value || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
+
+  const kursEl = document.getElementById('soKurs');
+  const expEl = document.getElementById('soIsExport');
+  const kmkEl = document.getElementById('soKursKmkInfo');
+  const noteEl = document.getElementById('soKursKmkNote');
+
+  if (kursEl) kursEl.disabled = !isUsdMode();
+  if (expEl) expEl.disabled = !isUsdMode();
+
+  if (!isUsdMode()) {
+    state.isExport = false;
+    state.kursKmk = null;
+    state.kursKmkDate = null;
+    if (expEl) expEl.checked = false;
+    if (kursEl) kursEl.value = '';
+    if (kmkEl) {
+      kmkEl.value = '—';
+      kmkEl.style.color = '';
+    }
+    if (noteEl) noteEl.textContent = 'Tidak dipakai untuk SO rupiah (kurs = 1).';
+  } else {
+    await muatKursKmk();
+    if (kmkEl) {
+      kmkEl.value = state.kursKmk ? fmtKurs(state.kursKmk) : '— belum ada —';
+      kmkEl.style.color = state.kursKmk ? '' : '#b91c1c';
+    }
+    if (noteEl) {
+      noteEl.textContent = state.kursKmk
+        ? `KMK berlaku ${fmtDate(state.kursKmkDate)}`
+        : 'Isi di Rekonsiliasi Bank → tab "Kurs Pajak (KMK)".';
+    }
+    if (kursEl && (resetKurs || !kursTransaksi()) && state.kursKmk) {
+      kursEl.value = String(state.kursKmk);
+    }
+    if (expEl) state.isExport = !!expEl.checked;
+  }
+  renderKursHint();
+  recalcTotals();
+}
+
+function applyCurrencyUI(opts) {
+  syncCurrencyUI(opts).catch(err => console.error('syncCurrencyUI:', err));
+}
+
+// ============================================================
 // RECALC TOTAL
 // ============================================================
 function recalcTotals() {
@@ -1031,11 +1245,34 @@ function recalcTotals() {
     const sub = qty * priceBase * (1 - disc / 100);
     total += sub;
   });
-  const ppn = total * state.ppnRate / 100;
+
+  // v11.124 — semua angka dihitung dalam mata uang SO (IDR atau USD).
+  // Ekspor (khusus USD) memakai PPN 0% walau setting ppn_rate = 11.
+  const cur = state.currency;
+  const ppnRate = (cur === 'USD' && state.isExport) ? 0 : state.ppnRate;
+  const ppn = total * ppnRate / 100;
   const grand = total + ppn;
-  document.getElementById('totalAmount').textContent = fmt(total);
-  document.getElementById('ppnInfo').innerHTML =
-    `PPN ${state.ppnRate}%: ${fmt(ppn)} · Grand Total: <b>${fmt(grand)}</b>`;
+
+  document.getElementById('totalAmount').textContent = fmtCur(total, cur);
+  document.getElementById('ppnInfo').innerHTML = ppnRate === 0
+    ? `Ekspor — PPN 0% · Grand Total: <b>${fmtCur(grand, cur)}</b>`
+    : `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`;
+
+  // Setara rupiah = info bantu untuk operator (bukan nilai yang disimpan;
+  // nilai rupiah yang tersimpan dihitung RPC dengan kurs SO).
+  const idrEl = document.getElementById('totalIdrInfo');
+  if (idrEl) {
+    if (cur === 'USD') {
+      const kurs = kursTransaksi() || state.kursKmk || 0;
+      idrEl.style.display = '';
+      idrEl.innerHTML = kurs > 0
+        ? `Setara rupiah @ ${fmtKurs(kurs)}: total ${fmt(total * kurs)} · grand total ${fmt(grand * kurs)}`
+        : 'Isi kurs transaksi untuk melihat setara rupiah.';
+    } else {
+      idrEl.style.display = 'none';
+      idrEl.innerHTML = '';
+    }
+  }
 }
 
 // ============================================================
@@ -1068,6 +1305,10 @@ function resetForm() {
   }
   const shipNote = document.getElementById('soShipAddrNote');
   if (shipNote) shipNote.textContent = '';
+
+  // v11.124 — kembalikan ke IDR (kurs & opsi ekspor dinonaktifkan lagi).
+  // form.reset() sudah memilih opsi pertama (IDR) dan mengosongkan checkbox.
+  applyCurrencyUI({ resetKurs: true });
 
   addLine();
 }
@@ -1109,11 +1350,33 @@ async function onSubmit(e) {
       }
     }
 
+    // v11.124 — SO USD wajib punya kurs; kalau kurs ≠ KMK, operator harus
+    // menyetujui peringatan (PPN & base jurnal akan ikut kurs transaksi).
+    if (isUsdMode()) {
+      const kurs = kursTransaksi();
+      if (!(kurs > 1)) {
+        throw new Error('Kurs USD belum diisi. Isi kurs transaksi (rupiah per 1 USD), sebaiknya sama dengan kurs KMK.');
+      }
+      if (!state.kursKmk) {
+        if (!confirm(`Kurs KMK USD untuk tanggal ini belum ada di database. SO tetap disimpan dengan kurs transaksi ${fmtKurs(kurs)}; PPN & jurnal memakai kurs ini. Lanjutkan?`)) {
+          return;
+        }
+      } else if (Math.abs(kurs - state.kursKmk) > 0.005) {
+        if (!confirm(`Kurs transaksi ${fmtKurs(kurs)} berbeda dari kurs KMK ${fmtKurs(state.kursKmk)}. PPN & base jurnal akan memakai kurs transaksi. Lanjutkan?`)) {
+          return;
+        }
+      }
+    }
+
     const payload = {
       so_date: f.so_date.value,
       partner_id: Number(f.partner_id.value),
       description: f.description.value.trim() || null,
       payment_terms_days: Number(f.payment_terms_days.value) || 30,
+      // v11.124 — mata uang SO. Data layer memaksa IDR = kurs 1 / bukan ekspor.
+      currency: state.currency,
+      exchange_rate: isUsdMode() ? kursTransaksi() : 1,
+      is_export: isUsdMode() ? !!state.isExport : false,
       lines
     };
 
@@ -1181,7 +1444,9 @@ async function renderSOList() {
         if (state.perms.submit) actions.push(`<button class="btn btn-primary" style="padding:4px 10px;font-size:12px;" data-submit="${so.id}">Submit Approval</button>`);
         if (state.perms.cancel) actions.push(`<button class="btn btn-danger" style="padding:4px 10px;font-size:12px;" data-cancel="${so.id}">Batal</button>`);
       }
-      if (so.status === 'posted') {
+      // v11.107 — invoice boleh dicetak sejak SO approved (barang belum
+      // dikirim), tidak harus menunggu posted (delivered).
+      if (so.status === 'approved' || so.status === 'delivered' || so.status === 'posted') {
         actions.push(`<button class="btn btn-secondary" style="padding:4px 10px;font-size:12px;" data-invoice="${so.id}">🖨 Invoice</button>`);
       }
       const actHtml = actions.length
@@ -1202,7 +1467,10 @@ async function renderSOList() {
               </span>
             </div>
             <div style="text-align:right;font-size:13px;">
-              <div>${fmt(so.grand_total)}</div>
+              <div>${fmtCur(so.grand_total, so.currency)}</div>
+              ${String(so.currency || 'IDR').trim().toUpperCase() === 'USD'
+                ? `<div style="color:#6b7280;font-size:11px;">@ ${fmtKurs(so.exchange_rate)} · ${fmt(so.grand_total_idr)}</div>`
+                : ''}
               <div style="color:#6b7280;font-size:12px;">${so.so_date}</div>
             </div>
           </div>
@@ -1258,6 +1526,22 @@ async function onEdit(soId) {
     }
     f.description.value = so.description || '';
     f.payment_terms_days.value = String(so.payment_terms_days ?? 30);
+
+    // v11.124 — mata uang, kurs & opsi ekspor yang tersimpan pada draft.
+    // SO lama (sebelum SQL-v11.120) tidak punya kolom ini → dianggap IDR.
+    const curSelEdit = document.getElementById('soCurrency');
+    if (curSelEdit) curSelEdit.value = String(so.currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
+    const expSelEdit = document.getElementById('soIsExport');
+    if (expSelEdit) expSelEdit.checked = !!so.is_export;
+    const kursSelEdit = document.getElementById('soKurs');
+    // Kurs diisi SEBELUM syncCurrencyUI supaya kurs tersimpan tidak ditimpa KMK
+    // (kurs SO lama boleh berbeda dari KMK — lihat peringatan di form).
+    if (kursSelEdit) {
+      kursSelEdit.value = String(so.currency || 'IDR').trim().toUpperCase() === 'USD' && so.exchange_rate
+        ? String(Number(so.exchange_rate))
+        : '';
+    }
+    await syncCurrencyUI();
 
     // v11.92 — pratinjau data cetak (nama lengkap + 3 baris alamat + kontak).
     // so.partners ikut terbawa dari getSO() sehingga draft lama yang pelanggannya
@@ -1319,10 +1603,10 @@ async function onEdit(soId) {
           ? Number(l.price_list_effective_price)
           : Math.round(Number(l.price_list_effective_price) * factor * 100) / 100;
         row.dataset.unitPriceHint = String(plUnit);
-        row.querySelector('.pl-readonly').value = fmt(plUnit);
+        row.querySelector('.pl-readonly').value = fmtCur(plUnit);
         row.querySelector('.pl-readonly').title = factor === 1
-          ? `Harga: ${fmt(l.price_list_price)} per ${row.dataset.baseUnit || 'satuan'} · Diskon: ${l.price_list_discount_pct || 0}%`
-          : `Harga PL ${fmt(l.price_list_price)} × ${fmtNum(factor, 4)} = ${fmt(plUnit)} per ${row.dataset.packLabel}`;
+          ? `Harga: ${fmtCur(l.price_list_price)} per ${row.dataset.baseUnit || 'satuan'} · Diskon: ${l.price_list_discount_pct || 0}%`
+          : `Harga PL ${fmtCur(l.price_list_price)} × ${fmtNum(factor, 4)} = ${fmtCur(plUnit)} per ${row.dataset.packLabel}`;
       } else {
         row.dataset.hasPrice = 'false';
         row.querySelector('.pl-readonly').value = '—';
