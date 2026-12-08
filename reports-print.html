@@ -187,7 +187,7 @@
     import {
       trialBalance, cashflow, agingPiutang, agingHutang,
       salesReport, labaRugi, neraca
-    } from './js/reports.js';
+    } from './js/reports.js?v=11.124';
 
     // ============================================================
     // UTIL
@@ -453,7 +453,10 @@
           </thead>
           <tbody>${body || '<tr><td colspan="10" class="empty">Tidak ada SO dalam periode ini</td></tr>'}</tbody>
           ${totalHtml}
-        </table>`;
+        </table>
+        <div style="margin-top:6px;font-size:9px;color:#6b7280;">
+          Nilai dalam rupiah. SO valas (USD) dihitung setara rupiah memakai kurs transaksi saat SO dibuat.
+        </div>`;
     }
 
     function renderLabaRugi(r) {
