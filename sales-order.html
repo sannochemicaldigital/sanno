@@ -58,6 +58,41 @@
               <option value="90">90 hari</option>
             </select>
           </div>
+          <!-- v11.124 — MATA UANG SO (SQL-v11.120 / v11.122)
+               IDR = perilaku lama (kurs 1, PPN normal).
+               USD = harga baris, total, PPN diisi dalam USD; kurs diisi di
+                     form ini dan disimpan ke sales_orders.exchange_rate.
+               Kebijakan pemilik (Opsi A): kurs SO WAJIB mengikuti kurs KMK
+               (tabel tax_exchange_rates, diisi manual di Rekonsiliasi Bank →
+               tab "Kurs Pajak (KMK)"). Kalau operator mengubah kurs, form
+               menampilkan peringatan bahwa PPN & base jurnal akan ikut kurs
+               transaksi, bukan KMK. Logika: js/sales-order-page.js. -->
+          <div class="form-row">
+            <label for="soCurrency">Mata uang</label>
+            <select name="currency" id="soCurrency">
+              <option value="IDR" selected>IDR — Rupiah</option>
+              <option value="USD">USD — Dolar AS</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="soKursKmkInfo">Kurs KMK (pajak)</label>
+            <input type="text" id="soKursKmkInfo" readonly value="—"
+                   style="background:#f9fafb;" title="Kurs pajak KMK untuk tanggal SO (tabel tax_exchange_rates)">
+            <div id="soKursKmkNote" style="font-size:11px;color:#6b7280;margin-top:4px;"></div>
+          </div>
+          <div class="form-row">
+            <label for="soKurs">Kurs transaksi (Rp/USD)</label>
+            <input type="number" name="exchange_rate" id="soKurs" step="0.01" min="0"
+                   placeholder="mis. 18263" disabled>
+          </div>
+          <div class="form-row">
+            <label for="soIsExport" style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+              <input type="checkbox" name="is_export" id="soIsExport" style="width:auto;" disabled>
+              <span>Ekspor (PPN 0%)</span>
+            </label>
+            <div style="font-size:11px;color:#6b7280;">Hanya untuk SO USD</div>
+          </div>
+          <div id="kursHint" style="grid-column:1/-1;display:none;font-size:12px;padding:6px 8px;border-radius:4px;"></div>
           <div class="form-row" style="grid-column: span 2;">
             <label>Deskripsi</label>
             <input name="description" placeholder="Catatan SO">
@@ -143,6 +178,8 @@
         <div class="journal-summary" style="margin-top:12px;">
           <div>Total: <span id="totalAmount">Rp 0</span></div>
           <div id="ppnInfo" style="font-size:13px;color:#6b7280;"></div>
+          <!-- v11.124 — nilai setara rupiah untuk SO valas (total × kurs). -->
+          <div id="totalIdrInfo" style="font-size:12px;color:#6b7280;display:none;"></div>
         </div>
 
         <div class="form-actions">
@@ -303,6 +340,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.106"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.124"></script>
 </body>
 </html>
