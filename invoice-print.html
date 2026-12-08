@@ -236,7 +236,8 @@
     // v11.88 — penanda build (verifikasi cache di browser / edge Vercel)
     // v11.92.3 — nama pada blok "Ditagihkan Kepada" memakai partners.legal_name
     //            (fallback ke partners.name).
-    const BUILD = 'v11.92.3';
+    // v11.124  — invoice multi-valuta (USD): nominal USD + kurs + setara rupiah.
+    const BUILD = 'v11.124';
     document.body.dataset.build = BUILD;
     console.log('[invoice-print] build', BUILD);
 
@@ -249,10 +250,21 @@
     const printPartnerName = p =>
       String(p?.legal_name ?? '').trim() || String(p?.name ?? '').trim();
 
-    function fmtMoney(n) {
-      return 'Rp ' + Number(n || 0).toLocaleString('id-ID', {
+    // v11.124 — invoice bisa dalam USD (SO valas). Nominal dicetak dalam mata
+    // uang SO; pemanggil tanpa argumen kedua tetap rupiah (perilaku lama).
+    function fmtMoney(n, cur = 'IDR') {
+      const v = Number(n || 0);
+      if (String(cur || 'IDR').trim().toUpperCase() === 'USD') {
+        return 'USD ' + v.toLocaleString('id-ID', {
+          minimumFractionDigits: 2, maximumFractionDigits: 2
+        });
+      }
+      return 'Rp ' + v.toLocaleString('id-ID', {
         minimumFractionDigits: 0, maximumFractionDigits: 2
       });
+    }
+    function fmtKurs(n) {
+      return 'Rp ' + Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 4 });
     }
     function fmtQty(n) {
       return Number(n || 0).toLocaleString('id-ID', {
@@ -452,6 +464,16 @@
       const ppnAmount = Number(so.ppn_amount);
       const grandTotal = Number(so.grand_total);
 
+      // v11.124 — mata uang SO (IDR/USD) + kurs transaksi.
+      // total/ppn/grand di atas dalam mata uang SO; *_idr = setara rupiah.
+      const cur = String(so.currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
+      const isUsd = cur === 'USD';
+      const isExport = !!so.is_export;
+      const kurs = Number(so.exchange_rate || 1) || 1;
+      const money = n => fmtMoney(n, cur);
+      const grandIdr = Number(so.grand_total_idr || 0) || grandTotal * kurs;
+      const ppnRate = Number(so.ppn_rate || 0);
+
       const dueDate = so.due_date || so.so_date;
       const today = new Date().toISOString().slice(0, 10);
       const daysToDue = daysBetween(today, dueDate);
@@ -475,7 +497,7 @@
         const unitTxt = isDrum
           ? `${pack.label}${pack.isi ? ' ' + fmtQty(pack.isi) + ' ' + (l.items.unit || '') : ''}`.trim()
           : (l.items.unit || '');
-        const priceTxt = fmtMoney(isDrum ? l.sell_unit_price : l.unit_price);
+        const priceTxt = money(isDrum ? l.sell_unit_price : l.unit_price);
 
         // catatan kecil: jual drum -> "(320 kg)"; jual kg -> "= 2 drum"
         let alt = '';
@@ -493,7 +515,7 @@
             <td class="num">${qtyTxt}${alt ? `<div class="line-alt">${alt}</div>` : ''}</td>
             <td>${esc(unitTxt)}</td>
             <td class="num">${priceTxt}</td>
-            <td class="num">${fmtMoney(l.subtotal)}</td>
+            <td class="num">${money(l.subtotal)}</td>
           </tr>`;
       });
 
@@ -532,6 +554,9 @@
             <div class="doc-title">INVOICE</div>
             <div class="doc-number">No: <b>${esc(invoiceNo)}</b></div>
             <div class="doc-date">Tanggal: ${fmtDate(so.so_date)}</div>
+            ${isUsd ? `<div class="doc-date" style="font-size:11px;margin-top:4px;font-weight:600;color:#1e40af;">
+              Mata uang: USD · Kurs: ${fmtKurs(kurs)}/USD${isExport ? ' · Ekspor' : ''}
+            </div>` : ''}
             <div class="doc-date" style="font-size:11px;margin-top:4px;">
               Ref SO: ${esc(so.so_no)}
               ${doRef ? `<br>Ref DO: ${esc(doRef.do_no)}` : ''}
@@ -587,17 +612,32 @@
           <tfoot>
             <tr>
               <td colspan="6" class="label">Total</td>
-              <td class="value">${fmtMoney(totalAmount)}</td>
+              <td class="value">${money(totalAmount)}</td>
             </tr>
-            ${ppnAmount > 0 ? `
-            <tr>
-              <td colspan="6" class="label">PPN</td>
-              <td class="value">${fmtMoney(ppnAmount)}</td>
-            </tr>` : ''}
+            ${(isUsd && isExport)
+              ? `<tr>
+              <td colspan="6" class="label">PPN (ekspor)</td>
+              <td class="value">0%</td>
+            </tr>`
+              : (ppnAmount > 0
+                ? `<tr>
+              <td colspan="6" class="label">PPN${ppnRate ? ' ' + fmtQty(ppnRate) + '%' : ''}</td>
+              <td class="value">${money(ppnAmount)}</td>
+            </tr>`
+                : '')}
             <tr class="grand">
               <td colspan="6" class="label">GRAND TOTAL</td>
-              <td class="value">${fmtMoney(grandTotal)}</td>
+              <td class="value">${money(grandTotal)}</td>
             </tr>
+            ${isUsd ? `
+            <tr>
+              <td colspan="6" class="label" style="font-size:11px;color:#6b7280;">Kurs transaksi (Rp/USD)</td>
+              <td class="value" style="font-size:11px;color:#6b7280;">${fmtKurs(kurs)}</td>
+            </tr>
+            <tr>
+              <td colspan="6" class="label" style="font-size:11px;color:#6b7280;">Setara Rupiah</td>
+              <td class="value" style="font-size:11px;color:#6b7280;">${fmtMoney(grandIdr)}</td>
+            </tr>` : ''}
           </tfoot>
         </table>
 
@@ -608,8 +648,10 @@
               Silakan transfer ke rekening berikut:
               ${bankHtml}
               <div style="margin-top:8px;padding:6px;background:#eff6ff;border-radius:4px;">
-                Nominal: <b style="color:#1e40af;">${fmtMoney(grandTotal)}</b><br>
+                Nominal: <b style="color:#1e40af;">${money(grandTotal)}</b>
+                ${isUsd ? `<br>Setara: <b>${fmtMoney(grandIdr)}</b> (kurs ${fmtKurs(kurs)}/USD)` : ''}<br>
                 Berita Transfer: <b>${esc(invoiceNo)}</b>
+                ${isUsd ? '<br><span style="font-size:11px;color:#6b7280;">Mohon transfer dalam USD ke rekening valas (USD) perusahaan.</span>' : ''}
               </div>
             </div>
           </div>
