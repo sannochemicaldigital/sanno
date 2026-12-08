@@ -183,17 +183,6 @@
       line-height: 1.6;
     }
     .pack-summary b { color: #1a1a1a; }
-    /* Catatan dokumen (harga tidak dicantumkan) */
-    .doc-note {
-      margin-top: 14px;
-      padding: 8px 12px;
-      background: #f9fafb;
-      border: 1px dashed #d1d5db;
-      border-radius: 6px;
-      font-size: 10.5px;
-      color: #4b5563;
-      line-height: 1.5;
-    }
 
     /* Tanda tangan */
     .signatures {
@@ -578,15 +567,6 @@ function partnerAddressBlock(partner) {
           </table>
 
           ${packSummaryHtml}
-
-          <div class="doc-note">
-            Dokumen ini hanya memuat daftar barang, kemasan, dan jumlah yang dikirim.
-            <b>Jumlah kemasan</b> dihitung dari isi kemasan pada master item
-            (contoh: 1 Drum = 200 ltr); angka bertanda <i>+ …</i> adalah sisa yang
-            tidak penuh satu kemasan dan perlu ditimbang tersendiri.
-            Harga, PPN, dan nilai transaksi <b>tidak dicantumkan</b> pada Delivery Order —
-            rincian lengkap harga ada pada <b>Invoice</b>.
-          </div>
 
           <div class="signatures">
             <div class="sig-box">
