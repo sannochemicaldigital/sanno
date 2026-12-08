@@ -653,9 +653,18 @@ export async function neraca({ asOf = null } = {}) {
 // LAPORAN: PENJUALAN PER SALES
 // ============================================================
 export async function salesReport({ from = null, to = null } = {}) {
+  // v11.124 — SO valas (USD): nominal laporan HARUS rupiah setara.
+  // grand_total_idr dihitung RPC (v11.121); data lama yang masih 0 dihitung
+  // grand_total × exchange_rate. Untuk SO IDR hasilnya identik dengan dulu.
+  const soIdr = o => {
+    const v = Number(o?.grand_total_idr || 0);
+    if (v) return v;
+    return Number(o?.grand_total || 0) * Number(o?.exchange_rate || 1);
+  };
+
   let q = supabase
     .from('sales_orders')
-    .select('id, so_no, so_date, sales_id, status, total_amount, ppn_amount, grand_total');
+    .select('id, so_no, so_date, sales_id, status, total_amount, ppn_amount, grand_total, currency, exchange_rate, grand_total_idr');
   if (from) q = q.gte('so_date', from);
   if (to)   q = q.lte('so_date', to);
   const { data: orders, error: oErr } = await q;
@@ -692,15 +701,15 @@ export async function salesReport({ from = null, to = null } = {}) {
     }
     const b = buckets[key];
     b.total_so += 1;
-    b.total_all += Number(o.grand_total || 0);
+    b.total_all += soIdr(o);
 
     switch (o.status) {
       case 'draft':            b.draft++; break;
       case 'pending_approval': b.pending++; break;
       case 'approved':         b.approved++; break;
       case 'rejected':         b.rejected++; break;
-      case 'posted':           b.posted++; b.total_posted += Number(o.grand_total || 0); break;
-      case 'delivered':        b.delivered++; b.total_posted += Number(o.grand_total || 0); break;
+      case 'posted':           b.posted++; b.total_posted += soIdr(o); break;
+      case 'delivered':        b.delivered++; b.total_posted += soIdr(o); break;
       case 'cancelled':        b.cancelled++; break;
     }
   }

@@ -3,7 +3,7 @@ import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { preloadPermissions, hasPermission } from './permissions.js';
-import { dashboardBalances, bankBalanceSummary, plafonRkHutang, kasBalanceSummary } from './reports.js?v=11.104';
+import { dashboardBalances, bankBalanceSummary, plafonRkHutang, kasBalanceSummary } from './reports.js?v=11.124';
 import { supabase } from './supabase-client.js';
 
 // ============================================================
@@ -165,13 +165,23 @@ async function renderSalesDashboard(container) {
 
   const { data: sos, error } = await supabase
     .from('sales_orders')
-    .select('id, status, grand_total')
+    .select('id, status, grand_total, currency, exchange_rate, grand_total_idr')
     .eq('sales_id', session.user.id);
   if (error) throw error;
 
   const count = s => sos.filter(so => so.status === s).length;
+  // v11.124 — SO valas (USD): angka dashboard HARUS rupiah setara, jadi pakai
+  // grand_total_idr (dihitung RPC). grand_total mentah hanya untuk IDR;
+  // data lama yang *_idr masih 0 dihitung grand_total × exchange_rate.
+  const soIdr = so => {
+    const v = Number(so.grand_total_idr || 0);
+    if (v) return v;
+    return Number(so.grand_total || 0) * Number(so.exchange_rate || 1);
+  };
   const sum = s => sos.filter(so => so.status === s)
-    .reduce((a, so) => a + Number(so.grand_total), 0);
+    .reduce((a, so) => a + soIdr(so), 0);
+  // v11.124 — penanda kecil bila SO sales ini ada yang valas (USD).
+  const hasUsd = sos.some(so => String(so.currency || 'IDR').toUpperCase() !== 'IDR');
 
   container.innerHTML = `
     <div class="card">
@@ -186,6 +196,7 @@ async function renderSalesDashboard(container) {
       <div style="font-size:12px;color:#666;margin-bottom:6px;">SO Approved</div>
       <div style="font-size:22px;font-weight:600;color:#059669;">${count('approved')}</div>
       <div style="font-size:12px;color:#666;margin-top:4px;">${fmt(sum('approved'))}</div>
+      ${hasUsd ? '<div style="font-size:11px;color:#1e40af;margin-top:2px;">termasuk SO valas (nilai rupiah setara)</div>' : ''}
     </div>
     <div class="card">
       <div style="font-size:12px;color:#666;margin-bottom:6px;">SO Rejected</div>
