@@ -69,15 +69,25 @@ export async function getSO(soId) {
 // ============================================================
 // CREATE SO
 // ============================================================
+// v11.124 — SO bisa dalam IDR atau USD (SQL-v11.120). Default tetap IDR/kurs 1
+// supaya pemanggil lama tidak berubah perilaku. Untuk USD, kurs WAJIB > 1
+// (rupiah per 1 USD) dan sebaiknya = kurs KMK (aturan proyek: kurs SO default
+// dari kurs pajak, lihat js/tax-rates.js getTaxRate('USD', tanggal)).
 export async function createSO({
-  so_date, partner_id, description, lines, payment_terms_days = 30
+  so_date, partner_id, description, lines,
+  payment_terms_days = 30,
+  currency = 'IDR', exchange_rate = 1, is_export = false
 }) {
+  const cur = String(currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
   const { data, error } = await supabase.rpc('create_sales_order', {
     p_so_date: so_date,
     p_partner_id: partner_id,
     p_description: description,
     p_lines: lines,
-    p_payment_terms_days: payment_terms_days
+    p_payment_terms_days: payment_terms_days,
+    p_currency: cur,
+    p_exchange_rate: cur === 'IDR' ? 1 : Number(exchange_rate) || 0,
+    p_is_export: cur === 'IDR' ? false : !!is_export
   });
   if (error) throw error;
 
@@ -97,8 +107,13 @@ export async function createSO({
 // ============================================================
 // EDIT SO (hanya draft)
 // ============================================================
+// v11.124 — mata uang / kurs / is_export ikut dikirim. Ketiganya ber-DEFAULT
+// di RPC edit_sales_order (null = jangan ubah), jadi pemanggil lama (tanpa
+// argumen ini) tetap aman: SO IDR lama tidak berubah mata uangnya.
 export async function editSO(soId, {
-  so_date, partner_id, description, lines, payment_terms_days = 30
+  so_date, partner_id, description, lines,
+  payment_terms_days = 30,
+  currency = null, exchange_rate = null, is_export = null
 }) {
   // v11.89 — jatuh tempo diubah lewat RPC, BUKAN update langsung ke tabel.
   // UPDATE langsung ke sales_orders diblokir RLS "so_modify_admin" (hanya
@@ -110,12 +125,21 @@ export async function editSO(soId, {
   });
   if (tErr) throw tErr;
 
+  const cur = currency === null || currency === undefined
+    ? null
+    : (String(currency).trim().toUpperCase() === 'USD' ? 'USD' : 'IDR');
+
   const { error } = await supabase.rpc('edit_sales_order', {
     p_so_id: soId,
     p_so_date: so_date,
     p_partner_id: partner_id,
     p_description: description,
-    p_lines: lines
+    p_lines: lines,
+    p_currency: cur,
+    p_exchange_rate: cur === null
+      ? null
+      : (cur === 'IDR' ? 1 : Number(exchange_rate) || 0),
+    p_is_export: cur === null ? null : (cur === 'IDR' ? false : !!is_export)
   });
   if (error) throw error;
 }
@@ -177,9 +201,15 @@ export async function setSOShipAddress(soId, shipAddrId) {
 // ============================================================
 // PRICE LIST HELPER
 // ============================================================
-export async function getPriceForItem(itemId) {
-  const { data, error } = await supabase.rpc('get_price_for_item', {
-    p_item_id: itemId
+// v11.124 — sadar mata uang. currency 'IDR' (default) -> get_price_for_item_cur
+// yang meneruskan ke get_price_for_item() versi lama (termasuk gerbang izin
+// inventory.price_list.view), jadi hasilnya identik dengan sebelumnya.
+// currency 'USD' -> price_list.price_usd (boleh NULL = harga manual, v11.106).
+export async function getPriceForItem(itemId, currency = 'IDR') {
+  const cur = String(currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
+  const { data, error } = await supabase.rpc('get_price_for_item_cur', {
+    p_item_id: itemId,
+    p_currency: cur
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : data;
