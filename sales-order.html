@@ -58,7 +58,7 @@
               <option value="90">90 hari</option>
             </select>
           </div>
-          <!-- v11.124 — MATA UANG SO (SQL-v11.120 / v11.122)
+          <!-- v11.125 — MATA UANG SO (SQL-v11.120 / v11.122)
                IDR = perilaku lama (kurs 1, PPN normal).
                USD = harga baris, total, PPN diisi dalam USD; kurs diisi di
                      form ini dan disimpan ke sales_orders.exchange_rate.
@@ -66,7 +66,12 @@
                (tabel tax_exchange_rates, diisi manual di Rekonsiliasi Bank →
                tab "Kurs Pajak (KMK)"). Kalau operator mengubah kurs, form
                menampilkan peringatan bahwa PPN & base jurnal akan ikut kurs
-               transaksi, bukan KMK. Logika: js/sales-order-page.js. -->
+               transaksi, bukan KMK. Logika: js/sales-order-page.js.
+               v11.125 — TIDAK ADA opsi ekspor: seluruh penjualan (termasuk
+               yang memakai USD) adalah penjualan LOKAL, jadi PPN 11% selalu
+               dipungut. PPN dihitung dari DPP dalam mata uang SO dan dicatat
+               juga dalam rupiah (sales_orders.ppn_amount_idr = ppn_amount x
+               kurs transaksi) supaya nilai PPN di SPT benar. -->
           <div class="form-row">
             <label for="soCurrency">Mata uang</label>
             <select name="currency" id="soCurrency">
@@ -85,12 +90,13 @@
             <input type="number" name="exchange_rate" id="soKurs" step="0.01" min="0"
                    placeholder="mis. 18263" disabled>
           </div>
+          <!-- v11.125 — tidak ada pilihan ekspor lagi (semua penjualan lokal). -->
           <div class="form-row">
-            <label for="soIsExport" style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-              <input type="checkbox" name="is_export" id="soIsExport" style="width:auto;" disabled>
-              <span>Ekspor (PPN 0%)</span>
-            </label>
-            <div style="font-size:11px;color:#6b7280;">Hanya untuk SO USD</div>
+            <label for="soPpnNote">PPN</label>
+            <div id="soPpnNote" style="font-size:11px;color:#6b7280;line-height:1.5;">
+              PPN selalu dipungut (penjualan lokal, tanpa opsi ekspor). Untuk SO USD, PPN dihitung
+              dari DPP dalam USD dan disimpan juga dalam rupiah memakai kurs transaksi.
+            </div>
           </div>
           <div id="kursHint" style="grid-column:1/-1;display:none;font-size:12px;padding:6px 8px;border-radius:4px;"></div>
           <div class="form-row" style="grid-column: span 2;">
@@ -340,6 +346,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.124"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.125"></script>
 </body>
 </html>
