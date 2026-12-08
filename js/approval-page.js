@@ -50,10 +50,8 @@ function fmtKurs(n) {
 function curBadge(so) {
   const cur = soCur(so);
   if (cur !== 'USD') return '';
-  const exp = so.is_export
-    ? ' <span style="background:#ede9fe;color:#5b21b6;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">EKSPOR</span>'
-    : '';
-  return ` <span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">USD</span>${exp}`;
+  // v11.125 — badge EKSPOR dihapus: semua penjualan lokal, PPN tetap dipungut.
+  return ` <span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">USD</span>`;
 }
 // Baris kecil "kurs + setara rupiah" untuk SO valas.
 // grand_total_idr = 0 (data lama) → hitung sendiri grand_total × kurs.
@@ -61,6 +59,13 @@ function idrEquiv(so) {
   const v = Number(so?.grand_total_idr || 0);
   if (v) return v;
   return Number(so?.grand_total || 0) * Number(so?.exchange_rate || 1);
+}
+// v11.125 — PPN dalam rupiah: kolom ppn_amount_idr (SQL-v11.120) hasil
+// ppn_amount × kurs; data lama tanpa kolom itu dihitung sendiri.
+function ppnIdr(so) {
+  const v = Number(so?.ppn_amount_idr || 0);
+  if (v) return v;
+  return Number(so?.ppn_amount || 0) * Number(so?.exchange_rate || 1);
 }
 function kursInfoHtml(so) {
   if (soCur(so) !== 'USD') return '';
@@ -390,13 +395,13 @@ function renderDetailPanel(panel, lines, so = {}) {
   panel.innerHTML = `
     ${cur === 'USD' ? `
     <div style="background:#eef2ff;color:#312e81;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.7;">
-      <b>Mata uang: USD</b>${so.is_export ? ' · <b>Ekspor (PPN 0%)</b>' : ''}
+      <b>Mata uang: USD</b>
       · Kurs transaksi <b>${fmtKurs(so.exchange_rate)}</b><br>
       Penjualan ${money(so.total_amount)}
-      · PPN ${so.is_export ? '0%' : `${Number(so.ppn_rate || 0)}%`} ${money(so.ppn_amount)}
+      · PPN ${Number(so.ppn_rate || 0)}% ${money(so.ppn_amount)} (setara ${fmt(ppnIdr(so))})
       · Grand total <b>${money(so.grand_total)}</b>
       · Setara rupiah <b>${fmt(idrEquiv(so))}</b>
-      <div style="font-size:11px;color:#4338ca;">Harga di bawah ini dalam USD. Jurnal DO memakai kurs di atas untuk nilai rupiah (base).</div>
+      <div style="font-size:11px;color:#4338ca;">Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).</div>
     </div>` : ''}
     ${warningBanner}
     <div style="overflow-x:auto;">
@@ -427,7 +432,7 @@ async function onApprove(soId) {
   const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
   const msg = soCur(so) === 'USD'
     ? `Approve ${soLabel(so)}?\n\nTotal ${fmtCur(so.grand_total, 'USD')} = ${fmt(idrEquiv(so))}`
-      + `${so.is_export ? '\nEkspor: PPN 0%' : `\nPPN ${Number(so.ppn_rate || 0)}% = ${fmtCur(so.ppn_amount, 'USD')}`}`
+      + `\nPPN ${Number(so.ppn_rate || 0)}% = ${fmtCur(so.ppn_amount, 'USD')} (setara ${fmt(ppnIdr(so))})`
       + '\n\nJurnal DO akan dinilai rupiah (base) memakai kurs ini.'
     : 'Approve SO ini?';
   if (!confirm(msg)) return;

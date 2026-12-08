@@ -73,6 +73,9 @@ export async function getSO(soId) {
 // supaya pemanggil lama tidak berubah perilaku. Untuk USD, kurs WAJIB > 1
 // (rupiah per 1 USD) dan sebaiknya = kurs KMK (aturan proyek: kurs SO default
 // dari kurs pajak, lihat js/tax-rates.js getTaxRate('USD', tanggal)).
+// v11.125 — is_export DIABAIKAN: semua penjualan lokal, PPN selalu dipungut.
+// Parameter dipertahankan supaya pemanggil lama tidak error, tetapi nilai yang
+// dikirim ke RPC selalu false (kolom is_export juga ber-DEFAULT false).
 export async function createSO({
   so_date, partner_id, description, lines,
   payment_terms_days = 30,
@@ -87,7 +90,7 @@ export async function createSO({
     p_payment_terms_days: payment_terms_days,
     p_currency: cur,
     p_exchange_rate: cur === 'IDR' ? 1 : Number(exchange_rate) || 0,
-    p_is_export: cur === 'IDR' ? false : !!is_export
+    p_is_export: false
   });
   if (error) throw error;
 
@@ -110,6 +113,9 @@ export async function createSO({
 // v11.124 — mata uang / kurs / is_export ikut dikirim. Ketiganya ber-DEFAULT
 // di RPC edit_sales_order (null = jangan ubah), jadi pemanggil lama (tanpa
 // argumen ini) tetap aman: SO IDR lama tidak berubah mata uangnya.
+// v11.125 — is_export selalu false saat mata uang ditentukan (semua penjualan
+// lokal, PPN tetap dipungut); null hanya bila pemanggil lama tidak mengirim
+// mata uang sama sekali.
 export async function editSO(soId, {
   so_date, partner_id, description, lines,
   payment_terms_days = 30,
@@ -139,7 +145,7 @@ export async function editSO(soId, {
     p_exchange_rate: cur === null
       ? null
       : (cur === 'IDR' ? 1 : Number(exchange_rate) || 0),
-    p_is_export: cur === null ? null : (cur === 'IDR' ? false : !!is_export)
+    p_is_export: cur === null ? null : false
   });
   if (error) throw error;
 }

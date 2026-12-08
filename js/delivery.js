@@ -7,7 +7,7 @@ export async function listDOs({ status = null, limit = 100 } = {}) {
       *,
       sales_orders!inner(
         id, so_no, so_date, partner_id, sales_id, total_amount, ppn_amount, grand_total, status,
-        currency, exchange_rate, is_export, total_idr, ppn_amount_idr, grand_total_idr,
+        currency, exchange_rate, total_idr, ppn_amount_idr, grand_total_idr,
         partners!inner(code, name)
       )
     `)
@@ -26,7 +26,7 @@ export async function getDO(doId) {
       *,
       sales_orders!inner(
         id, so_no, so_date, partner_id, total_amount, ppn_amount, grand_total, status,
-        currency, exchange_rate, is_export, total_idr, ppn_amount_idr, grand_total_idr,
+        currency, exchange_rate, total_idr, ppn_amount_idr, grand_total_idr,
         partners!inner(code, name)
       )
     `)

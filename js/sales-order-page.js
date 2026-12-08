@@ -50,12 +50,16 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // memilih kalau hasilnya tepat satu. Nilai form tetap dari <select>.
 // v11.94.2 — setSOShipAddress diimpor DINAMIS (bukan statis) supaya halaman SO
 // tidak mati kalau js/sales-order.js di server masih versi lama.
-// v11.124 — FORM MATA UANG (SO USD). Form punya pilihan IDR/USD, kurs transaksi,
-// dan opsi "Ekspor (PPN 0%)". Aturan pemilik (Opsi A): kurs default = kurs KMK
+// v11.124 — FORM MATA UANG (SO USD). Form punya pilihan IDR/USD dan kurs
+// transaksi. Aturan pemilik (Opsi A): kurs default = kurs KMK
 // (tabel tax_exchange_rates via js/tax-rates.js) untuk tanggal SO, dan form
 // memberi PERINGATAN kalau kurs transaksi berbeda dari KMK. Harga baris, total,
 // dan PPN diisi dalam mata uang SO; setara rupiah hanya ditampilkan sebagai info.
-const BUILD = 'v11.124';
+// v11.125 — TIDAK ADA opsi ekspor (keputusan pemilik Des 2026): semua penjualan
+// lokal, jadi PPN 11% selalu dipungut walau SO memakai USD. PPN dihitung dari
+// DPP dalam mata uang SO; rupiahnya disimpan di ppn_amount_idr oleh RPC submit
+// (ppn_amount x kurs transaksi).
+const BUILD = 'v11.125';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -76,7 +80,6 @@ const state = {
   editingId: null,
   ppnRate: 11,
   currency: 'IDR',          // v11.124 — mata uang SO (IDR | USD)
-  isExport: false,          // v11.124 — ekspor: PPN 0% (hanya SO USD)
   kursKmk: null,            // v11.124 — kurs KMK (tax_exchange_rates) tgl SO
   kursKmkDate: null,        // v11.124 — tanggal berlaku KMK yang dipakai
   kursKmkError: null,       // v11.124 — pesan bila tabel KMK belum bisa dibaca
@@ -325,7 +328,7 @@ function updatePackHint(tr) {
     document.getElementById('addLineBtn').addEventListener('click', () => addLine());
     document.getElementById('cancelBtn').addEventListener('click', resetForm);
     document.getElementById('form-so').addEventListener('submit', onSubmit);
-    // v11.124 — mata uang, kurs & opsi ekspor.
+    // v11.124 — mata uang & kurs. v11.125 — tanpa opsi ekspor.
     // Ganti mata uang → kurs dikosongkan lalu diisi ulang dari KMK (IDR: nol).
     const curSelEl = document.getElementById('soCurrency');
     if (curSelEl) {
@@ -367,13 +370,6 @@ function updatePackHint(tr) {
     if (kursElInit) {
       kursElInit.addEventListener('input', () => {
         renderKursHint();
-        recalcTotals();
-      });
-    }
-    const expElInit = document.getElementById('soIsExport');
-    if (expElInit) {
-      expElInit.addEventListener('change', () => {
-        state.isExport = !!expElInit.checked;
         recalcTotals();
       });
     }
@@ -1108,14 +1104,16 @@ function collectLines() {
 }
 
 // ============================================================
-// v11.124 — MATA UANG, KURS, & PPN EKSPOR  (SQL-v11.120 / v11.122)
+// v11.124 — MATA UANG, KURS & PPN  (SQL-v11.120 / v11.121 / v11.122)
 // ============================================================
 // Aturan pemilik (Opsi A):
 //   - Kurs default SO = kurs KMK (tabel public.tax_exchange_rates) untuk
 //     tanggal SO; KMK diisi manual di Rekonsiliasi Bank → tab "Kurs Pajak (KMK)".
 //   - Operator BOLEH mengubah kurs transaksi, tetapi form WAJIB memperingatkan
 //     bahwa PPN (akun 2-1300) dan base jurnal akan ikut kurs transaksi, bukan KMK.
-//   - "Ekspor (PPN 0%)" hanya untuk SO USD.
+//   - v11.125 — TIDAK ADA ekspor: PPN 11% selalu dipungut, termasuk SO USD
+//     (penjualan lokal). RPC submit_sales_order menghitung ppn_amount dalam mata
+//     uang SO dan ppn_amount_idr = ppn_amount x kurs.
 async function muatKursKmk() {
   const soDate = document.querySelector('[name=so_date]')?.value || null;
   state.kursKmk = null;
@@ -1188,18 +1186,14 @@ async function syncCurrencyUI({ resetKurs = false } = {}) {
   state.currency = String(selCur.value || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
 
   const kursEl = document.getElementById('soKurs');
-  const expEl = document.getElementById('soIsExport');
   const kmkEl = document.getElementById('soKursKmkInfo');
   const noteEl = document.getElementById('soKursKmkNote');
 
   if (kursEl) kursEl.disabled = !isUsdMode();
-  if (expEl) expEl.disabled = !isUsdMode();
 
   if (!isUsdMode()) {
-    state.isExport = false;
     state.kursKmk = null;
     state.kursKmkDate = null;
-    if (expEl) expEl.checked = false;
     if (kursEl) kursEl.value = '';
     if (kmkEl) {
       kmkEl.value = '—';
@@ -1220,7 +1214,6 @@ async function syncCurrencyUI({ resetKurs = false } = {}) {
     if (kursEl && (resetKurs || !kursTransaksi()) && state.kursKmk) {
       kursEl.value = String(state.kursKmk);
     }
-    if (expEl) state.isExport = !!expEl.checked;
   }
   renderKursHint();
   recalcTotals();
@@ -1247,16 +1240,17 @@ function recalcTotals() {
   });
 
   // v11.124 — semua angka dihitung dalam mata uang SO (IDR atau USD).
-  // Ekspor (khusus USD) memakai PPN 0% walau setting ppn_rate = 11.
+  // v11.125 — PPN SELALU dipungut (tidak ada ekspor): DPP & PPN dalam mata uang
+  // SO, sedangkan nilai rupiahnya (ppn_amount_idr) dihitung RPC submit dengan
+  // kurs transaksi.
   const cur = state.currency;
-  const ppnRate = (cur === 'USD' && state.isExport) ? 0 : state.ppnRate;
+  const ppnRate = state.ppnRate;
   const ppn = total * ppnRate / 100;
   const grand = total + ppn;
 
   document.getElementById('totalAmount').textContent = fmtCur(total, cur);
-  document.getElementById('ppnInfo').innerHTML = ppnRate === 0
-    ? `Ekspor — PPN 0% · Grand Total: <b>${fmtCur(grand, cur)}</b>`
-    : `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`;
+  document.getElementById('ppnInfo').innerHTML =
+    `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`;
 
   // Setara rupiah = info bantu untuk operator (bukan nilai yang disimpan;
   // nilai rupiah yang tersimpan dihitung RPC dengan kurs SO).
@@ -1266,7 +1260,7 @@ function recalcTotals() {
       const kurs = kursTransaksi() || state.kursKmk || 0;
       idrEl.style.display = '';
       idrEl.innerHTML = kurs > 0
-        ? `Setara rupiah @ ${fmtKurs(kurs)}: total ${fmt(total * kurs)} · grand total ${fmt(grand * kurs)}`
+        ? `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(grand * kurs)}`
         : 'Isi kurs transaksi untuk melihat setara rupiah.';
     } else {
       idrEl.style.display = 'none';
@@ -1306,8 +1300,8 @@ function resetForm() {
   const shipNote = document.getElementById('soShipAddrNote');
   if (shipNote) shipNote.textContent = '';
 
-  // v11.124 — kembalikan ke IDR (kurs & opsi ekspor dinonaktifkan lagi).
-  // form.reset() sudah memilih opsi pertama (IDR) dan mengosongkan checkbox.
+  // v11.125 — kembalikan ke IDR (kurs dinonaktifkan lagi).
+  // form.reset() sudah memilih opsi pertama (IDR).
   applyCurrencyUI({ resetKurs: true });
 
   addLine();
@@ -1373,10 +1367,11 @@ async function onSubmit(e) {
       partner_id: Number(f.partner_id.value),
       description: f.description.value.trim() || null,
       payment_terms_days: Number(f.payment_terms_days.value) || 30,
-      // v11.124 — mata uang SO. Data layer memaksa IDR = kurs 1 / bukan ekspor.
+      // v11.124 — mata uang SO. v11.125 — tidak ada ekspor: is_export selalu
+      // false (penjualan lokal) supaya PPN tetap dipungut atas SO USD.
       currency: state.currency,
       exchange_rate: isUsdMode() ? kursTransaksi() : 1,
-      is_export: isUsdMode() ? !!state.isExport : false,
+      is_export: false,
       lines
     };
 
@@ -1527,12 +1522,11 @@ async function onEdit(soId) {
     f.description.value = so.description || '';
     f.payment_terms_days.value = String(so.payment_terms_days ?? 30);
 
-    // v11.124 — mata uang, kurs & opsi ekspor yang tersimpan pada draft.
+    // v11.124 — mata uang & kurs yang tersimpan pada draft.
     // SO lama (sebelum SQL-v11.120) tidak punya kolom ini → dianggap IDR.
+    // v11.125 — is_export tidak lagi dipakai (selalu false / penjualan lokal).
     const curSelEdit = document.getElementById('soCurrency');
     if (curSelEdit) curSelEdit.value = String(so.currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
-    const expSelEdit = document.getElementById('soIsExport');
-    if (expSelEdit) expSelEdit.checked = !!so.is_export;
     const kursSelEdit = document.getElementById('soKurs');
     // Kurs diisi SEBELUM syncCurrencyUI supaya kurs tersimpan tidak ditimpa KMK
     // (kurs SO lama boleh berbeda dari KMK — lihat peringatan di form).
