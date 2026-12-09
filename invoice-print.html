@@ -474,7 +474,13 @@
       const money = n => fmtMoney(n, cur);
       const grandIdr = Number(so.grand_total_idr || 0) || grandTotal * kurs;
       const ppnIdr = Number(so.ppn_amount_idr || 0) || ppnAmount * kurs;
-      const ppnRate = Number(so.ppn_rate || 0);
+      // v11.126 — sales_orders TIDAK punya kolom ppn_rate, sehingga
+      // Number(so.ppn_rate || 0) selalu 0 dan label tarif hilang. Tarif
+      // diturunkan dari nominal tersimpan (tidak mengubah angka apa pun).
+      const derivedPpnRate = (totalAmount > 0 && ppnAmount > 0)
+        ? Math.round((ppnAmount / totalAmount) * 10000) / 100
+        : 0;
+      const ppnRate = Number(so.ppn_rate || 0) || derivedPpnRate;
 
       const dueDate = so.due_date || so.so_date;
       const today = new Date().toISOString().slice(0, 10);
