@@ -13,10 +13,10 @@ import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.93.1';
-console.log('[master] build v11.93.1 — form Partner: lebar field mengikuti isi '
-  + '(Kode 6ch, Tipe 10ch, Alamat 43ch) + legal_name/contact/alamat 3 baris '
-  + '+ kartu "Lokasi Pengiriman" (partner_ship_addresses, tombol Lokasi di Daftar Partner)');
+document.body.dataset.build = '11.130.1';
+console.log('[master] build v11.130.1 — pencarian pada Daftar Akun, Partner, Item, '
+  + 'dan Lokasi Pengiriman (multi-kata, tidak peka huruf besar; penghitung hasil '
+  + 'di samping kotak cari)');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -31,6 +31,34 @@ function esc(s) {
 }
 function fmtMoney(n) {
   return 'Rp ' + Number(n).toLocaleString('id-ID');
+}
+
+// ============================================================
+// v11.130 — PENCARIAN DAFTAR (akun, partner, item, lokasi kirim)
+// Semua kata yang diketik harus cocok (AND) dan tidak peka huruf
+// besar/kecil. Penyaringan dilakukan di sisi browser dari cache
+// yang sudah dimuat, jadi tidak ada request tambahan ke Supabase.
+// ============================================================
+function normText(v) {
+  return String(v ?? '').toLowerCase();
+}
+function matchesQuery(query, values) {
+  const q = normText(query).trim();
+  if (!q) return true;
+  const hay = values.map(normText).join(' ');
+  return q.split(/\s+/).filter(Boolean).every(part => hay.includes(part));
+}
+function searchQuery(inputId) {
+  const el = document.getElementById(inputId);
+  return el ? el.value : '';
+}
+// Penghitung di samping kotak cari: "12 partner" atau "3 dari 12 partner".
+function setCount(labelId, shown, total, satuan) {
+  const el = document.getElementById(labelId);
+  if (!el) return;
+  el.textContent = shown === total
+    ? `${total} ${satuan}`
+    : `${shown} dari ${total} ${satuan}`;
 }
 
 // ============================================================
@@ -50,6 +78,7 @@ function normalizeAccountCode(raw) {
 // ============================================================
 const state = {
   role: null,
+  accounts: [],            // v11.130 — cache daftar akun (untuk pencarian)
   editingPartnerId: null,
   editingAccountId: null,
   editingItemId: null,     // v11.55.0 — item yang sedang diedit nama
@@ -91,6 +120,17 @@ const canEdit = () =>
   state.canEditItem = await hasPermission('inventory.item.edit');
 
   await Promise.all([renderAccounts(), renderPartners(), renderItems()]);
+
+  // v11.130 — kotak cari tiap daftar (akun, partner, item, lokasi pengiriman).
+  // Dipasang dengan penjaga supaya master.html versi cache lama tidak error.
+  const bindSearch = (inputId, painter) => {
+    const el = document.getElementById(inputId);
+    if (el) el.addEventListener('input', painter);
+  };
+  bindSearch('search-accounts', paintAccounts);
+  bindSearch('search-partners', paintPartners);
+  bindSearch('search-items', paintItems);
+  bindSearch('search-ship-addr', paintShipAddresses);
 
   document.getElementById('form-account').addEventListener('submit', onSubmitAccount);
   document.getElementById('form-partner').addEventListener('submit', onSubmitPartner);
@@ -170,10 +210,24 @@ async function prefillItemSku() {
 // ACCOUNTS
 // ============================================================
 async function renderAccounts() {
-  const tb = document.getElementById('tbody-accounts');
   try {
-    const rows = await listAccounts();
-    tb.innerHTML = rows.map(a => `
+    state.accounts = await listAccounts();
+  } catch (err) {
+    toast('Gagal memuat akun: ' + err.message, true);
+    return;
+  }
+  paintAccounts();
+}
+
+// v11.130 — gambar ulang Daftar Akun sesuai isi kotak cari.
+function paintAccounts() {
+  const tb = document.getElementById('tbody-accounts');
+  const q = searchQuery('search-accounts');
+  const rows = state.accounts.filter(a =>
+    matchesQuery(q, [a.code, a.name, a.type, a.normal_balance]));
+  setCount('count-accounts', rows.length, state.accounts.length, 'akun');
+
+  tb.innerHTML = rows.map(a => `
       <tr data-account-id="${a.id}">
         <td data-label="Kode">${esc(a.code)}</td>
         <td data-label="Nama">${esc(a.name)}</td>
@@ -185,14 +239,12 @@ async function renderAccounts() {
             : `<span style="color:#9ca3af;">—</span>`}
         </td>
       </tr>
-    `).join('') || `<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Belum ada akun</td></tr>`;
+    `).join('') || `<tr><td colspan="5" style="text-align:center;color:#9ca3af;">${
+      q ? 'Tidak ada akun yang cocok dengan pencarian' : 'Belum ada akun'}</td></tr>`;
 
-    tb.querySelectorAll('.btn-edit-account').forEach(btn => {
-      btn.addEventListener('click', () => startEditAccount(Number(btn.dataset.id)));
-    });
-  } catch (err) {
-    toast('Gagal memuat akun: ' + err.message, true);
-  }
+  tb.querySelectorAll('.btn-edit-account').forEach(btn => {
+    btn.addEventListener('click', () => startEditAccount(Number(btn.dataset.id)));
+  });
 }
 
 async function startEditAccount(id) {
@@ -302,11 +354,29 @@ function partnerNameHtml(p) {
 }
 
 async function renderPartners() {
-  const tb = document.getElementById('tbody-partners');
   try {
     const rows = await listPartners();
     state.partners = rows;     // v11.93 — dipakai judul kartu Lokasi Pengiriman
-    tb.innerHTML = rows.map(p => `
+  } catch (err) {
+    toast('Gagal memuat partner: ' + err.message, true);
+    return;
+  }
+  paintPartners();
+}
+
+// v11.130 — gambar ulang Daftar Partner sesuai isi kotak cari.
+// Yang dicari: kode, nama, nama cetak, tipe, telepon, email, alamat,
+// contact person — jadi ketik "bitung andi" pun tetap ketemu.
+function paintPartners() {
+  const tb = document.getElementById('tbody-partners');
+  const q = searchQuery('search-partners');
+  const rows = state.partners.filter(p => matchesQuery(q, [
+    p.code, p.name, p.legal_name, PARTNER_TYPE_LABEL[p.type] || p.type,
+    p.phone, p.email, p.address, p.address2, p.address3, p.contact_person
+  ]));
+  setCount('count-partners', rows.length, state.partners.length, 'partner');
+
+  tb.innerHTML = rows.map(p => `
       <tr data-partner-id="${p.id}">
         <td data-label="Kode">${esc(p.code || '—')}</td>
         <td data-label="Nama">${partnerNameHtml(p)}</td>
@@ -321,18 +391,16 @@ async function renderPartners() {
             : `<span style="color:#9ca3af;">—</span>`}
         </td>
       </tr>
-    `).join('') || `<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Belum ada partner</td></tr>`;
+    `).join('') || `<tr><td colspan="7" style="text-align:center;color:#9ca3af;">${
+      q ? 'Tidak ada partner yang cocok dengan pencarian' : 'Belum ada partner'}</td></tr>`;
 
-    tb.querySelectorAll('.btn-edit-partner').forEach(btn => {
-      btn.addEventListener('click', () => startEditPartner(Number(btn.dataset.id)));
-    });
-    // v11.93 — buka kartu "Lokasi Pengiriman" untuk partner ini.
-    tb.querySelectorAll('.btn-ship-partner').forEach(btn => {
-      btn.addEventListener('click', () => openShipAddresses(Number(btn.dataset.id)));
-    });
-  } catch (err) {
-    toast('Gagal memuat partner: ' + err.message, true);
-  }
+  tb.querySelectorAll('.btn-edit-partner').forEach(btn => {
+    btn.addEventListener('click', () => startEditPartner(Number(btn.dataset.id)));
+  });
+  // v11.93 — buka kartu "Lokasi Pengiriman" untuk partner ini.
+  tb.querySelectorAll('.btn-ship-partner').forEach(btn => {
+    btn.addEventListener('click', () => openShipAddresses(Number(btn.dataset.id)));
+  });
 }
 
 async function startEditPartner(id) {
@@ -485,6 +553,9 @@ async function openShipAddresses(partnerId) {
   if (!p) { toast('Partner tidak ditemukan', true); return; }
 
   state.shipPartnerId = Number(partnerId);
+  // v11.130 — kotak cari lokasi dikosongkan saat pindah partner.
+  const shipSearch = document.getElementById('search-ship-addr');
+  if (shipSearch) shipSearch.value = '';
   document.getElementById('shipAddrTitle').textContent =
     `Lokasi Pengiriman — ${p.code || '—'} ${p.name || ''}`;
   document.getElementById('shipAddrMainAddress').innerHTML =
@@ -503,6 +574,9 @@ function closeShipAddresses() {
   state.shipAddresses = [];
   document.getElementById('tbody-ship-addr').innerHTML = '';
   document.getElementById('card-ship-addr').style.display = 'none';
+  // v11.130 — kotak cari lokasi dikosongkan saat kartu ditutup.
+  const shipSearch = document.getElementById('search-ship-addr');
+  if (shipSearch) shipSearch.value = '';
   resetShipAddrForm();
 }
 
@@ -510,9 +584,29 @@ async function renderShipAddresses() {
   const tb = document.getElementById('tbody-ship-addr');
   if (!state.shipPartnerId) { tb.innerHTML = ''; return; }
   try {
-    const rows = await listShipAddresses(state.shipPartnerId);
-    state.shipAddresses = rows;
-    tb.innerHTML = rows.map(a => `
+    state.shipAddresses = await listShipAddresses(state.shipPartnerId);
+  } catch (err) {
+    const belumAda = /does not exist|schema cache|Could not find the table/i.test(err.message || '');
+    tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#b91c1c;">${
+      belumAda
+        ? 'Tabel lokasi pengiriman belum ada. Jalankan <b>SQL/SQL-v11.93-partner-lokasi-pengiriman.sql</b> lebih dulu.'
+        : 'Gagal memuat lokasi pengiriman: ' + esc(err.message || err)}</td></tr>`;
+    return;
+  }
+  paintShipAddresses();
+}
+
+// v11.130 — gambar ulang daftar Lokasi Pengiriman sesuai isi kotak cari.
+function paintShipAddresses() {
+  const tb = document.getElementById('tbody-ship-addr');
+  if (!state.shipPartnerId) { tb.innerHTML = ''; return; }
+  const q = searchQuery('search-ship-addr');
+  const rows = state.shipAddresses.filter(a => matchesQuery(q, [
+    a.label, a.addr1, a.addr2, a.addr3, a.contact_person, a.phone, a.note
+  ]));
+  setCount('count-ship-addr', rows.length, state.shipAddresses.length, 'lokasi');
+
+  tb.innerHTML = rows.map(a => `
       <tr data-ship-id="${a.id}">
         <td data-label="Label">${esc(a.label)}</td>
         <td data-label="Alamat">${shipAddrAlamatHtml(a)}</td>
@@ -527,24 +621,19 @@ async function renderShipAddresses() {
             : ''}
         </td>
       </tr>
-    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Belum ada lokasi pengiriman. Tambahkan di bawah (mis. gudang / pabrik tujuan).</td></tr>`;
+    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">${
+      q ? 'Tidak ada lokasi yang cocok dengan pencarian'
+        : 'Belum ada lokasi pengiriman. Tambahkan di bawah (mis. gudang / pabrik tujuan).'}</td></tr>`;
 
-    tb.querySelectorAll('.btn-ship-edit').forEach(btn => {
-      btn.addEventListener('click', () => startEditShipAddress(Number(btn.dataset.id)));
-    });
-    tb.querySelectorAll('.btn-ship-toggle').forEach(btn => {
-      btn.addEventListener('click', () => toggleShipAddress(Number(btn.dataset.id), btn.dataset.aktif === '1'));
-    });
-    tb.querySelectorAll('.btn-ship-del').forEach(btn => {
-      btn.addEventListener('click', () => removeShipAddress(Number(btn.dataset.id)));
-    });
-  } catch (err) {
-    const belumAda = /does not exist|schema cache|Could not find the table/i.test(err.message || '');
-    tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#b91c1c;">${
-      belumAda
-        ? 'Tabel lokasi pengiriman belum ada. Jalankan <b>SQL/SQL-v11.93-partner-lokasi-pengiriman.sql</b> lebih dulu.'
-        : 'Gagal memuat lokasi pengiriman: ' + esc(err.message || err)}</td></tr>`;
-  }
+  tb.querySelectorAll('.btn-ship-edit').forEach(btn => {
+    btn.addEventListener('click', () => startEditShipAddress(Number(btn.dataset.id)));
+  });
+  tb.querySelectorAll('.btn-ship-toggle').forEach(btn => {
+    btn.addEventListener('click', () => toggleShipAddress(Number(btn.dataset.id), btn.dataset.aktif === '1'));
+  });
+  tb.querySelectorAll('.btn-ship-del').forEach(btn => {
+    btn.addEventListener('click', () => removeShipAddress(Number(btn.dataset.id)));
+  });
 }
 
 function startEditShipAddress(id) {
@@ -672,11 +761,24 @@ async function removeShipAddress(id) {
 // ITEMS
 // ============================================================
 async function renderItems() {
-  const tb = document.getElementById('tbody-items');
   try {
     const rows = await listItems();
     state.items = rows;   // v11.55.0 — cache untuk form edit
-    tb.innerHTML = rows.map(i => `
+  } catch (err) {
+    toast('Gagal memuat item: ' + err.message, true);
+    return;
+  }
+  paintItems();
+}
+
+// v11.130 — gambar ulang Daftar Item sesuai isi kotak cari (SKU/nama/satuan).
+function paintItems() {
+  const tb = document.getElementById('tbody-items');
+  const q = searchQuery('search-items');
+  const rows = state.items.filter(i => matchesQuery(q, [i.sku, i.name, i.unit]));
+  setCount('count-items', rows.length, state.items.length, 'item');
+
+  tb.innerHTML = rows.map(i => `
       <tr data-item-id="${i.id}">
         <td data-label="SKU">${esc(i.sku)}</td>
         <td data-label="Nama">${esc(i.name)}</td>
@@ -689,14 +791,12 @@ async function renderItems() {
             : `<span style="color:#9ca3af;">—</span>`}
         </td>
       </tr>
-    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">Belum ada item</td></tr>`;
+    `).join('') || `<tr><td colspan="6" style="text-align:center;color:#9ca3af;">${
+      q ? 'Tidak ada item yang cocok dengan pencarian' : 'Belum ada item'}</td></tr>`;
 
-    tb.querySelectorAll('.btn-edit-item').forEach(btn => {
-      btn.addEventListener('click', () => startEditItem(Number(btn.dataset.id)));
-    });
-  } catch (err) {
-    toast('Gagal memuat item: ' + err.message, true);
-  }
+  tb.querySelectorAll('.btn-edit-item').forEach(btn => {
+    btn.addEventListener('click', () => startEditItem(Number(btn.dataset.id)));
+  });
 }
 
 // v11.55.0 — EDIT NAMA ITEM (admin+)
