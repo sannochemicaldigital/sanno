@@ -171,9 +171,17 @@ function renderCard(d) {
                           data-print="${d.id}">🖨 Cetak DO</button>`);
   }
 
-  // Invoice — hanya delivered
-  if (state.canPrint && d.status === 'delivered' && d.so_id) {
+  // Invoice — v11.107: BOLEH dicetak sebelum Mark Delivered.
+  // invoice-print.html sudah mengizinkan SO berstatus approved / delivered /
+  // posted (fix v11.85), jadi selama DO belum cancelled invoice tetap bisa
+  // dicetak (mis. dikirim ke pelanggan bersama barangnya).
+  // Stok & jurnal penjualan tetap baru terbentuk saat Mark Delivered.
+  if (state.canPrint && d.so_id && d.status !== 'cancelled') {
+    const invTitle = d.status === 'delivered'
+      ? 'Cetak invoice — barang sudah dikirim, jurnal penjualan sudah terbentuk'
+      : 'Cetak invoice lebih awal — stok & jurnal penjualan baru terbentuk saat Mark Delivered';
     buttons.push(`<button class="btn btn-primary" style="padding:6px 12px;font-size:12px;"
+                          title="${invTitle}"
                           data-invoice="${d.so_id}">🧾 Invoice</button>`);
   }
 
@@ -330,7 +338,9 @@ async function onCancel(doId) {
   if (!reason) return;
   try {
     await cancelDO(doId, reason);
-    toast('✓ DO dibatalkan');
+    // v11.127: cancel_do sekarang menerbitkan DO baru untuk SO yang masih
+    // approved (stok dilepas lalu direservasi ulang oleh DO baru).
+    toast('✓ DO dibatalkan — DO baru sudah diterbitkan untuk SO ini');
     await renderList();
   } catch (err) {
     toast('Gagal: ' + (err.message || err), true);
