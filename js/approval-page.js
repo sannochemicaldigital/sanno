@@ -9,7 +9,9 @@ import {
 } from './approval.js';
 import { getVendorRequestInfo } from './payment-request.js';
 
-const BUILD = 'v11.124';
+// v11.126 — label tarif PPN diturunkan dari nominal SO (sales_orders tidak
+// punya kolom ppn_rate); lihat ppnRateOf() / ppnLabel() di bawah.
+const BUILD = 'v11.126';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -66,6 +68,29 @@ function ppnIdr(so) {
   const v = Number(so?.ppn_amount_idr || 0);
   if (v) return v;
   return Number(so?.ppn_amount || 0) * Number(so?.exchange_rate || 1);
+}
+// v11.126 — TARIF PPN UNTUK LABEL.
+// sales_orders TIDAK punya kolom ppn_rate (DDL SQL-06; SQL-v11.120 hanya
+// menambah currency / exchange_rate / is_export / *_idr). Kolom ppn_rate hanya
+// ada di purchase_orders dan historical_invoice_lines, sehingga
+// Number(so.ppn_rate || 0) SELALU 0 -> panel approval menulis "PPN 0%"
+// padahal ppn_amount sudah 11%. Tarif di bawah HANYA untuk label; nominal
+// tetap memakai ppn_amount / ppn_amount_idr (tidak ada angka yang berubah).
+let ppnRateSetting = 0;   // app_settings.ppn_rate, dimuat sekali saat init
+function ppnRateOf(so) {
+  const total = Number(so?.total_amount || 0);
+  const ppn   = Number(so?.ppn_amount || 0);
+  if (!(total > 0) || !(ppn > 0)) return 0;   // PPN 0 / belum dihitung: jangan mengarang tarif
+  const derived = (ppn / total) * 100;
+  // Pembulatan nominal bisa memunculkan "11,11%" -> pakai tarif pengaturan
+  // bila selisihnya hanya pembulatan.
+  if (ppnRateSetting > 0 && Math.abs(derived - ppnRateSetting) <= 0.5) return ppnRateSetting;
+  return Math.round(derived * 100) / 100;
+}
+function ppnLabel(so) {
+  const r = ppnRateOf(so);
+  if (!(r > 0)) return 'PPN';
+  return 'PPN ' + r.toLocaleString('id-ID', { maximumFractionDigits: 2 }) + '%';
 }
 function kursInfoHtml(so) {
   if (soCur(so) !== 'USD') return '';
@@ -126,6 +151,9 @@ const linesCache = {};
   }
 
   currentMode = await getSetting('so_approval_mode') || 'supervisor_only';
+  // v11.126 — tarif PPN dari pengaturan, dipakai hanya untuk LABEL (ppnLabel()).
+  // Nominal PPN tetap dari ppn_amount / ppn_amount_idr.
+  ppnRateSetting = Number(await getSetting('ppn_rate')) || 0;
   document.getElementById('approvalModeInfo').innerHTML =
     currentMode === 'supervisor_only'
       ? '<b>Mode:</b> Supervisor saja — cukup 1 supervisor approve.'
@@ -398,7 +426,7 @@ function renderDetailPanel(panel, lines, so = {}) {
       <b>Mata uang: USD</b>
       · Kurs transaksi <b>${fmtKurs(so.exchange_rate)}</b><br>
       Penjualan ${money(so.total_amount)}
-      · PPN ${Number(so.ppn_rate || 0)}% ${money(so.ppn_amount)} (setara ${fmt(ppnIdr(so))})
+      · ${ppnLabel(so)} ${money(so.ppn_amount)} (setara ${fmt(ppnIdr(so))})
       · Grand total <b>${money(so.grand_total)}</b>
       · Setara rupiah <b>${fmt(idrEquiv(so))}</b>
       <div style="font-size:11px;color:#4338ca;">Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).</div>
@@ -432,7 +460,7 @@ async function onApprove(soId) {
   const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
   const msg = soCur(so) === 'USD'
     ? `Approve ${soLabel(so)}?\n\nTotal ${fmtCur(so.grand_total, 'USD')} = ${fmt(idrEquiv(so))}`
-      + `\nPPN ${Number(so.ppn_rate || 0)}% = ${fmtCur(so.ppn_amount, 'USD')} (setara ${fmt(ppnIdr(so))})`
+      + `\n${ppnLabel(so)} = ${fmtCur(so.ppn_amount, 'USD')} (setara ${fmt(ppnIdr(so))})`
       + '\n\nJurnal DO akan dinilai rupiah (base) memakai kurs ini.'
     : 'Approve SO ini?';
   if (!confirm(msg)) return;
