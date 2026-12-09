@@ -55,6 +55,13 @@
       </div>
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Daftar Akun</h3>
+        <!-- v11.130 — pencarian daftar akun -->
+        <div class="filter-row" style="margin-bottom:10px;">
+          <input type="text" id="search-accounts" class="input" autocomplete="off"
+                 placeholder="Cari kode / nama / tipe akun..."
+                 style="flex:1;min-width:200px;">
+          <span id="count-accounts" style="font-size:12px;color:#6b7280;white-space:nowrap;"></span>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Kode</th><th>Nama</th><th>Tipe</th><th>Normal</th><th>Aksi</th></tr></thead>
@@ -101,6 +108,13 @@
       </div>
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Daftar Partner</h3>
+        <!-- v11.130 — pencarian daftar partner -->
+        <div class="filter-row" style="margin-bottom:10px;">
+          <input type="text" id="search-partners" class="input" autocomplete="off"
+                 placeholder="Cari kode / nama / tipe / telepon / email / alamat / CP..."
+                 style="flex:1;min-width:220px;">
+          <span id="count-partners" style="font-size:12px;color:#6b7280;white-space:nowrap;"></span>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Kode</th><th>Nama</th><th>Tipe</th><th>Telepon</th><th>Email</th><th>Alamat / Kontak</th><th>Aksi</th></tr></thead>
@@ -122,6 +136,13 @@
           <b>Utama</b> otomatis terpilih saat membuat Sales Order.
         </p>
         <div id="shipAddrMainAddress" style="font-size:12px;color:#374151;background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px;margin-bottom:10px;"></div>
+        <!-- v11.130 — pencarian daftar lokasi pengiriman -->
+        <div class="filter-row" style="margin-bottom:10px;">
+          <input type="text" id="search-ship-addr" class="input" autocomplete="off"
+                 placeholder="Cari label / alamat / kontak / telepon / catatan..."
+                 style="flex:1;min-width:220px;">
+          <span id="count-ship-addr" style="font-size:12px;color:#6b7280;white-space:nowrap;"></span>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Label</th><th>Alamat</th><th>Kontak</th><th>Telepon</th><th>Status</th><th>Aksi</th></tr></thead>
@@ -179,6 +200,13 @@
       </div>
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Daftar Item</h3>
+        <!-- v11.130 — pencarian daftar item -->
+        <div class="filter-row" style="margin-bottom:10px;">
+          <input type="text" id="search-items" class="input" autocomplete="off"
+                 placeholder="Cari SKU / nama / satuan..."
+                 style="flex:1;min-width:200px;">
+          <span id="count-items" style="font-size:12px;color:#6b7280;white-space:nowrap;"></span>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>SKU</th><th>Nama</th><th>Satuan</th><th>Stok</th><th>Avg Cost</th><th>Aksi</th></tr></thead>
@@ -192,6 +220,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.93.1"></script>
+  <script type="module" src="./js/master.js?v=11.130.1"></script>
 </body>
 </html>
