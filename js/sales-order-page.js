@@ -67,7 +67,13 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // v11.133 — SO yang ditolak approver KEMBALI KE DRAFT (SQL-v11.133), jadi
 // daftar SO menampilkan catatan alasan penolakan pada baris draft dan tombol
 // Edit / Submit Approval / Batal otomatis muncul lagi (nomor SO tetap).
-const BUILD = 'v11.133';
+// v11.135 — NILAI BARIS DIHITUNG DARI SATUAN JUAL (persis). Bug lama: total
+// memakai qty_dasar x harga_dasar, sedangkan harga_dasar sudah dibulatkan
+// 2 desimal oleh so_line_base() -> 10 Drum x Rp 6.600.000 (isi 185 kg)
+// menjadi 1.850 x 35.675,68 = Rp 66.000.008 (lebih Rp 8). Rumus frontend
+// sekarang sama dengan RPC create/edit SO versi SQL-v11.135:
+//   subtotal = round(sell_qty * sell_unit_price * (1 - diskon%/100), 2)
+const BUILD = 'v11.135';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -1277,17 +1283,29 @@ function applyCurrencyUI(opts) {
 // ============================================================
 // RECALC TOTAL
 // ============================================================
+
+// v11.135 — nilai baris dihitung dari SATUAN JUAL (qty & harga yang diketik
+// operator), bukan dari qty_dasar x harga_dasar.
+//   Satuan dasar (kg/ltr/pcs): sell_qty x sell_unit_price = qty x unit_price
+//   Satuan Drum              : sudah pasti harga per drum, jadi tidak perlu
+//                              dibagi isi kemasan (pembagian itulah sumber
+//                              selisih pembulatan).
+// Hasilnya dibulatkan 2 desimal per baris supaya sama dengan tipe kolom
+// sales_order_lines.subtotal di database.
+function lineAmount(tr) {
+  const qty   = Number(tr.querySelector('.line-qty')?.value) || 0;
+  const price = Number(tr.querySelector('.line-price')?.value) || 0;
+  const disc  = Number(tr.querySelector('.line-disc')?.value) || 0;
+  if (qty <= 0 || price <= 0) return 0;
+  return Math.round(qty * price * (1 - disc / 100) * 100) / 100;
+}
+
 function recalcTotals() {
   let total = 0;
   document.querySelectorAll('#soLines .so-line-row').forEach(r => {
-    // Samakan dengan DB: qty & harga dikonversi ke satuan dasar lebih dulu.
-    const factor = unitFactor(r);
-    const qty = (Number(r.querySelector('.line-qty').value) || 0) * factor;
-    const price = Number(r.querySelector('.line-price').value) || 0;
-    const priceBase = factor === 1 ? price : Math.round((price / factor) * 100) / 100;
-    const disc = Number(r.querySelector('.line-disc').value) || 0;
-    const sub = qty * priceBase * (1 - disc / 100);
-    total += sub;
+    // v11.135 — sama dengan RPC create/edit SO: round(sell_qty x
+    // sell_unit_price x (1 - diskon/100), 2).
+    total += lineAmount(r);
   });
 
   // v11.124 — semua angka dihitung dalam mata uang SO (IDR atau USD).
@@ -1298,7 +1316,9 @@ function recalcTotals() {
   const cur = state.currency;
   const ppnRate = state.ppnRate;
   const nonPpn = isNonPpn();
-  const ppn = nonPpn ? 0 : total * ppnRate / 100;
+  // v11.135 — PPN dibulatkan 2 desimal seperti so_recalc_totals()
+  // (round(v_total * v_rate / 100, 2)) supaya angka form = angka tersimpan.
+  const ppn = nonPpn ? 0 : Math.round(total * ppnRate) / 100;
   const grand = total + ppn;
 
   document.getElementById('totalAmount').textContent = fmtCur(total, cur);
