@@ -67,11 +67,13 @@
                tab "Kurs Pajak (KMK)"). Kalau operator mengubah kurs, form
                menampilkan peringatan bahwa PPN & base jurnal akan ikut kurs
                transaksi, bukan KMK. Logika: js/sales-order-page.js.
-               v11.125 — TIDAK ADA opsi ekspor: seluruh penjualan (termasuk
-               yang memakai USD) adalah penjualan LOKAL, jadi PPN 11% selalu
-               dipungut. PPN dihitung dari DPP dalam mata uang SO dan dicatat
-               juga dalam rupiah (sales_orders.ppn_amount_idr = ppn_amount x
-               kurs transaksi) supaya nilai PPN di SPT benar. -->
+               v11.131 — PPN tetap 11% untuk penjualan normal, TETAPI kini ada
+               pilihan "Tanpa PPN (non-PPN)". Pilihan itu memakai flag lama
+               sales_orders.is_export (dulu ekspor, kini berarti tanpa PPN);
+               RPC submit_so_for_approval sudah menghitung PPN 0 bila flag itu
+               true, jadi tidak ada RPC yang diubah. Untuk SO USD, PPN normal
+               dihitung dari DPP dalam USD dan dicatat juga dalam rupiah
+               (sales_orders.ppn_amount_idr = ppn_amount x kurs transaksi). -->
           <div class="form-row">
             <label for="soCurrency">Mata uang</label>
             <select name="currency" id="soCurrency">
@@ -90,12 +92,20 @@
             <input type="number" name="exchange_rate" id="soKurs" step="0.01" min="0"
                    placeholder="mis. 18263" disabled>
           </div>
-          <!-- v11.125 — tidak ada pilihan ekspor lagi (semua penjualan lokal). -->
+          <!-- v11.131 — PERLAKUAN PPN (dihidupkan kembali).
+               "Tanpa PPN" mengirim p_is_export = true ke RPC create/edit SO.
+               Flag sales_orders.is_export sudah dibaca oleh so_recalc_totals
+               (PPN 0) dan mark_do_delivered (baris Cr 2-1300 dilewati kalau
+               PPN 0), sehingga SO, invoice, dan jurnal konsisten tanpa PPN. -->
           <div class="form-row">
-            <label for="soPpnNote">PPN</label>
+            <label for="soPpnMode">Perlakuan PPN</label>
+            <select name="ppn_mode" id="soPpnMode">
+              <option value="ppn" selected>Kena PPN (normal)</option>
+              <option value="non_ppn">Tanpa PPN (non-PPN)</option>
+            </select>
             <div id="soPpnNote" style="font-size:11px;color:#6b7280;line-height:1.5;">
-              PPN selalu dipungut (penjualan lokal, tanpa opsi ekspor). Untuk SO USD, PPN dihitung
-              dari DPP dalam USD dan disimpan juga dalam rupiah memakai kurs transaksi.
+              Pilih <b>Tanpa PPN</b> hanya untuk transaksi yang memang tidak dipungut PPN.
+              PPN tidak akan muncul di SO, invoice, maupun jurnal transaksi ini.
             </div>
           </div>
           <div id="kursHint" style="grid-column:1/-1;display:none;font-size:12px;padding:6px 8px;border-radius:4px;"></div>
@@ -346,6 +356,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.125"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.131"></script>
 </body>
 </html>

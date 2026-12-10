@@ -239,7 +239,10 @@
     // v11.124  — invoice multi-valuta (USD): nominal USD + kurs + setara rupiah.
     // v11.127  — setara rupiah / PPN dalam rupiah / baris kurs di footer
     //            TIDAK dicetak lagi (permintaan pemilik: invoice USD murni USD).
-    const BUILD = 'v11.127';
+    // v11.131  — SO tanpa PPN (sales_orders.is_export = true): baris PPN tidak
+    //            dicetak, diganti keterangan "Tidak dipungut". Invoice normal
+    //            (IDR maupun USD) TIDAK berubah.
+    const BUILD = 'v11.131';
     document.body.dataset.build = BUILD;
     console.log('[invoice-print] build', BUILD);
 
@@ -626,6 +629,12 @@
               ? `<tr>
               <td colspan="6" class="label">PPN${ppnRate ? ' ' + fmtQty(ppnRate) + '%' : ''}</td>
               <td class="value">${money(ppnAmount)}</td>
+            </tr>`
+              : ''}
+            ${(!(ppnAmount > 0) && so.is_export)
+              ? `<tr>
+              <td colspan="6" class="label">PPN</td>
+              <td class="value" style="font-size:11px;">Tidak dipungut</td>
             </tr>`
               : ''}
             <tr class="grand">
