@@ -8,18 +8,19 @@ import {
   listShipAddresses, createShipAddress, updateShipAddress,
   setShipAddressActive, deleteShipAddress
 } from './partners.js?v=11.93.1';
-import { listItems, createItem, updateItemName, suggestItemSku, isItemSkuUsed,
+import { listItems, createItem, updateItemDetail,
+         suggestItemSku, isItemSkuUsed,
          listItemPackagings, saveItemPackaging, setItemPackagingActive,
-         deleteItemPackaging, getItemUsage } from './items.js?v=11.132';
+         deleteItemPackaging, getItemUsage } from './items.js?v=11.134';
 import { listSalesCategories } from './sales-catalog.js?v=11.132';
 import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.132';
-console.log('[master] build v11.132 — kartu profil (drawer kanan) saat baris '
-  + 'Item/Partner diklik, termasuk sub-tabel Opsi Kemasan (nama jual & isi '
-  + 'berbeda, sumber stok sama) dengan CRUD untuk admin+.');
+document.body.dataset.build = '11.134';
+console.log('[master] build v11.134 — kartu profil (drawer kanan) saat baris '
+  + 'Item/Partner diklik, termasuk sub-tabel Opsi Kemasan; form Edit item kini '
+  + 'mengubah nama, nama dokumen, min stok, dan kemasan (SKU & satuan terkunci).');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -84,7 +85,7 @@ const state = {
   accounts: [],            // v11.130 — cache daftar akun (untuk pencarian)
   editingPartnerId: null,
   editingAccountId: null,
-  editingItemId: null,     // v11.55.0 — item yang sedang diedit nama
+  editingItemId: null,     // v11.55.0 — item yang sedang diedit (v11.134: data lengkap)  
   canEditItem: false,      // v11.55.0 — hasil hasPermission('inventory.item.edit')
   suggestedPartnerCode: '',  // v11.80.1 - kode usulan terakhir (agar ketikan manual tidak tertimpa)
   items: [],               // v11.55.0 — cache daftar item (untuk form edit)
@@ -829,7 +830,7 @@ function paintItems() {
         <td data-label="Avg Cost">${fmtMoney(i.avg_cost)}</td>
         <td data-label="Aksi">
           ${state.canEditItem
-            ? `<button class="btn btn-sm btn-edit-item" data-id="${i.id}" title="Ubah nama item">Edit</button>`
+            ? `<button class="btn btn-sm btn-edit-item" data-id="${i.id}" title="Ubah data item (nama, kemasan, min stok)">Edit</button>`
             : `<span style="color:#9ca3af;">—</span>`}
         </td>
       </tr>
@@ -848,10 +849,47 @@ function paintItems() {
   });
 }
 
-// v11.55.0 — EDIT NAMA ITEM (admin+)
-// SKU dikunci (read-only) karena item dirujuk oleh dokumen lewat id + sku.
-// Satuan & min stok dinonaktifkan di sini: perubahan stok/HPP hanya via RPC
-// inventory, bukan dari form master.
+// v11.55.0 — EDIT ITEM (admin+). v11.134: bukan hanya nama.
+// SKU tetap TERKUNCI: dipakai sebagai referensi dokumen & cetakan.
+// Satuan dasar juga TERKUNCI: angka stok, HPP, dan isi kemasan lama dihitung
+// dalam satuan ini; mengubahnya membuat laporan & kartu stok lama salah baca.
+// Yang boleh diubah: nama, nama dokumen beli/jual, min stok, dan kemasan
+// (label + isi kg/ltr). Stok & HPP tidak pernah dikirim dari form ini.
+function packNum(v) {
+  const s = String(v ?? '').trim().replace(',', '.');
+  if (!s) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Isi form item -> payload createItem()/updateItemDetail().
+function itemPayloadFromForm(f) {
+  return {
+    name: f.name.value.trim(),
+    nama_beli: f.nama_beli.value.trim() || null,
+    nama_jual: f.nama_jual.value.trim() || null,
+    min_stock: packNum(f.min_stock.value) ?? 0,
+    packaging_nama: f.packaging_nama.value.trim() || null,
+    packaging_isi_kg: packNum(f.packaging_isi_kg.value),
+    packaging_isi_ltr: packNum(f.packaging_isi_ltr.value)
+  };
+}
+
+// Kembalikan form item ke mode "Tambah Item".
+function resetItemForm() {
+  state.editingItemId = null;
+  const f = document.getElementById('form-item');
+  f.reset();
+  f.sku.disabled = false;
+  f.unit.disabled = false;
+  f.unit.value = 'pcs';
+  f.min_stock.value = 0;
+  document.getElementById('itemSubmitBtn').textContent = 'Simpan Item';
+  document.getElementById('itemCancelBtn').style.display = 'none';
+  document.getElementById('itemEditInfo').style.display = 'none';
+  document.getElementById('itemFormTitle').textContent = 'Tambah Item';
+}
+
 async function startEditItem(id) {
   try {
     const it = state.items.find(x => Number(x.id) === id);
@@ -862,18 +900,24 @@ async function startEditItem(id) {
     f.name.value = it.name || '';
     f.unit.value = it.unit || 'pcs';
     f.min_stock.value = Number(it.min_stock) || 0;
+    f.nama_beli.value = it.nama_beli || '';
+    f.nama_jual.value = it.nama_jual || '';
+    f.packaging_nama.value = it.packaging_nama || '';
+    f.packaging_isi_kg.value = it.packaging_isi_kg ?? '';
+    f.packaging_isi_ltr.value = it.packaging_isi_ltr ?? '';
 
+    // Hanya SKU & satuan dasar yang dikunci saat edit.
     f.sku.disabled = true;
     f.unit.disabled = true;
-    f.min_stock.disabled = true;
 
     state.editingItemId = id;
-    document.getElementById('itemFormTitle').textContent = 'Edit Nama Item';
+    document.getElementById('itemFormTitle').textContent = 'Edit Data Item';
     document.getElementById('itemSubmitBtn').textContent = 'Simpan Perubahan';
     document.getElementById('itemCancelBtn').style.display = 'inline-block';
     document.getElementById('itemEditInfo').style.display = 'block';
     document.getElementById('itemEditInfo').textContent =
-      `Mode edit: ${it.sku} — hanya NAMA yang bisa diubah (SKU & satuan terkunci).`;
+      `Mode edit: ${it.sku} — nama, nama dokumen, min stok, dan kemasan bisa diubah. `
+      + `SKU & satuan dasar terkunci (${it.unit || 'pcs'}).`;
 
     f.scrollIntoView({ behavior: 'smooth', block: 'center' });
     f.name.focus();
@@ -884,18 +928,7 @@ async function startEditItem(id) {
 }
 
 function cancelEditItem() {
-  state.editingItemId = null;
-  const f = document.getElementById('form-item');
-  f.reset();
-  f.sku.disabled = false;
-  f.unit.disabled = false;
-  f.min_stock.disabled = false;
-  f.unit.value = 'pcs';
-  f.min_stock.value = 0;
-  document.getElementById('itemSubmitBtn').textContent = 'Simpan Item';
-  document.getElementById('itemCancelBtn').style.display = 'none';
-  document.getElementById('itemEditInfo').style.display = 'none';
-  document.getElementById('itemFormTitle').textContent = 'Tambah Item';
+  resetItemForm();
   prefillItemSku();        // v11.80 — SKU otomatis berikutnya
   toast('Edit dibatalkan');
 }
@@ -905,11 +938,14 @@ async function onSubmitItem(e) {
   const f = e.target;
   const btn = f.querySelector('button[type=submit]');
   btn.disabled = true;
+  let reopenId = null;          // v11.134 — kartu profil dibuka lagi setelah edit
   try {
     if (state.editingItemId) {
-      // v11.55.1 — mode edit: hanya nama yang dikirim, lewat RPC set_item_name
-      await updateItemName(state.editingItemId, f.name.value.trim());
-      toast('Nama item berhasil diperbarui');
+      // v11.134 — mode edit: RPC update_item_master (nama, nama dokumen, min
+      // stok, kemasan). SKU & satuan tidak ikut dikirim sama sekali.
+      reopenId = state.editingItemId;
+      await updateItemDetail({ id: reopenId, ...itemPayloadFromForm(f) });
+      toast('Data item berhasil diperbarui');
     } else {
       // v11.80 — SKU wajib ada dan tidak boleh sama dengan item lain.
       // Kalau kotak SKU dikosongkan manual, diisi ulang otomatis berurut.
@@ -924,25 +960,17 @@ async function onSubmitItem(e) {
       }
       await createItem({
         sku,
-        name: f.name.value.trim(),
         unit: f.unit.value.trim() || 'pcs',
-        min_stock: Number(f.min_stock.value) || 0
+        ...itemPayloadFromForm(f)
       });
       toast('Item berhasil disimpan');
     }
-    state.editingItemId = null;
-    f.reset();
-    f.sku.disabled = false;
-    f.unit.disabled = false;
-    f.min_stock.disabled = false;
-    f.unit.value = 'pcs';
-    f.min_stock.value = 0;
-    document.getElementById('itemSubmitBtn').textContent = 'Simpan Item';
-    document.getElementById('itemCancelBtn').style.display = 'none';
-    document.getElementById('itemEditInfo').style.display = 'none';
-    document.getElementById('itemFormTitle').textContent = 'Tambah Item';
+    resetItemForm();
     await renderItems();
     await prefillItemSku();       // v11.80 — SKU berikutnya untuk item baru
+    // v11.134 — kalau Edit dipicu dari kartu profil, buka lagi kartunya
+    // supaya pengguna langsung melihat hasil perubahan.
+    if (reopenId) openItemCard(reopenId);
   } catch (err) {
     const dup = err.code === '23505' || /duplicate|sudah ada|sudah dipakai/i.test(err.message || '');
     toast(dup
@@ -1125,7 +1153,7 @@ function itemCardHtml(it) {
       </dl>
       <div class="pf-actions" style="margin-top:10px;">
         ${state.canEditItem
-          ? `<button type="button" class="btn btn-sm btn-primary" id="pfEditItemBtn">Edit nama item</button>`
+          ? `<button type="button" class="btn btn-sm btn-primary" id="pfEditItemBtn">Edit data item</button>`
           : `<span class="pf-note">Akun Anda hanya bisa melihat data item.</span>`}
       </div>
     </section>

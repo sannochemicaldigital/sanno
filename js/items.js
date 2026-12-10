@@ -45,6 +45,68 @@ export async function updateItemName(id, name) {
 }
 
 // ============================================================
+// v11.134 — EDIT DATA ITEM LENGKAP (bukan hanya nama)
+// ============================================================
+// Kenapa RPC, bukan .update() langsung: sama seperti set_item_name, policy
+// RLS `items_update_admin` memeriksa ROLE, sedangkan tombol Edit memakai
+// PERMISSION `inventory.item.edit` -> akun non-admin pemegang izin akan kena
+// 403 kalau menulis tabel langsung.
+//
+// RPC `update_item_master` (SQL/SQL-v11.134) HANYA menulis:
+//   name, nama_beli, nama_jual, min_stock,
+//   packaging_nama, packaging_isi_kg, packaging_isi_ltr
+// Kolom berikut TIDAK pernah dikirim dari sini:
+//   sku              -> referensi dokumen & cetakan,
+//   unit             -> satuan dasar; arti angka stok/HPP lama bergantung ini,
+//   stock_qty, avg_cost -> wewenang RPC inventory (jurnal & kartu stok),
+//   is_active, sales_category_id, is_sales_visible -> alur lain (stok/katalog).
+//
+// Aturan isi kemasan di server: unit ltr/liter/lt memakai packaging_isi_ltr,
+// unit kg/kilogram memakai packaging_isi_kg, satuan lain disimpan apa adanya.
+// Nilai kosong / 0 dikirim sebagai null (= tidak dikemas).
+export async function updateItemDetail({
+  id, name,
+  nama_beli = null, nama_jual = null,
+  min_stock = 0,
+  packaging_nama = null,
+  packaging_isi_kg = null, packaging_isi_ltr = null
+}) {
+  const clean = String(name ?? '').trim();
+  if (!clean) throw new Error('Nama item wajib diisi');
+  if (clean.length > 150) throw new Error('Nama item maksimal 150 karakter');
+
+  const num = (v) => {
+    if (v === null || v === undefined || String(v).trim() === '') return null;
+    const n = Number(String(v).replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const { data, error } = await supabase.rpc('update_item_master', {
+    p_item_id: Number(id),
+    p_name: clean,
+    p_nama_beli: String(nama_beli ?? '').trim() || null,
+    p_nama_jual: String(nama_jual ?? '').trim() || null,
+    p_min_stock: num(min_stock) ?? 0,
+    p_packaging_nama: String(packaging_nama ?? '').trim() || null,
+    p_packaging_isi_kg: num(packaging_isi_kg),
+    p_packaging_isi_ltr: num(packaging_isi_ltr)
+  });
+
+  if (error) {
+    const msg = String(error.message || '');
+    if (error.code === 'PGRST202' || /could not find the function|does not exist/i.test(msg)) {
+      throw new Error('RPC update_item_master belum ada di database. Jalankan SQL/SQL-v11.134-edit-item-lengkap.sql dulu.');
+    }
+    if (error.code === '42501' || error.code === 'PGRST301' || /permission denied|Ditolak:/i.test(msg)) {
+      throw new Error('Ditolak database: akun Anda tidak berhak mengubah data item (butuh izin "inventory.item.edit" / role admin+).');
+    }
+    throw error;
+  }
+
+  return data;
+}
+
+// ============================================================
 // v11.80 — SKU OTOMATIS (SKU-001, SKU-002, ...)
 // ============================================================
 // Semua SKU yang sudah dipakai, TERMASUK item non-aktif (item non-aktif masih
