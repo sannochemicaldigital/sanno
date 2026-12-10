@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Master Data — Sanno Accounting</title>
-  <link rel="stylesheet" href="./css/style.css?v=11.92.4">
+  <link rel="stylesheet" href="./css/style.css?v=11.132">
 </head>
 <body>
   <div class="container">
@@ -108,6 +108,9 @@
       </div>
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Daftar Partner</h3>
+        <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">
+          Klik salah satu baris untuk membuka <b>kartu profil partner</b>
+          (kontak, alamat penagihan, dan lokasi pengiriman).</p>
         <!-- v11.130 — pencarian daftar partner -->
         <div class="filter-row" style="margin-bottom:10px;">
           <input type="text" id="search-partners" class="input" autocomplete="off"
@@ -200,10 +203,13 @@
       </div>
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Daftar Item</h3>
+        <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">
+          Klik salah satu baris untuk membuka <b>kartu profil item</b> (data lengkap,
+          harga stok, katalog, dan opsi kemasan/nama jual).</p>
         <!-- v11.130 — pencarian daftar item -->
         <div class="filter-row" style="margin-bottom:10px;">
           <input type="text" id="search-items" class="input" autocomplete="off"
-                 placeholder="Cari SKU / nama / satuan..."
+                 placeholder="Cari SKU / nama / nama jual / satuan..."
                  style="flex:1;min-width:200px;">
           <span id="count-items" style="font-size:12px;color:#6b7280;white-space:nowrap;"></span>
         </div>
@@ -218,8 +224,28 @@
 
   </div><!-- /.container -->
 
+  <!-- ======================================================================
+       v11.132 — KARTU PROFIL (drawer kanan) untuk Item & Partner.
+       Dibuka dengan MENGKLIK BARIS pada Daftar Item / Daftar Partner.
+       Isinya: seluruh data master yang tersimpan + tombol Edit (admin) dan,
+       khusus item, sub-tabel "Opsi kemasan" (nama jual & isi berbeda dengan
+       sumber stok yang sama).
+       ====================================================================== -->
+  <div class="pf-backdrop" id="profileBackdrop"></div>
+  <aside class="pf-drawer" id="profileDrawer" aria-hidden="true" role="dialog" aria-labelledby="profileTitle">
+    <div class="pf-head">
+      <div>
+        <div class="pf-kicker" id="profileKicker">Profil</div>
+        <h3 class="pf-title" id="profileTitle">—</h3>
+        <div class="pf-subtitle" id="profileSubtitle"></div>
+      </div>
+      <button type="button" class="btn btn-sm" id="profileCloseBtn" title="Tutup kartu (Esc)">Tutup</button>
+    </div>
+    <div class="pf-body" id="profileBody"></div>
+  </aside>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.130.1"></script>
+  <script type="module" src="./js/master.js?v=11.132"></script>
 </body>
 </html>

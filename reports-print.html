@@ -187,7 +187,7 @@
     import {
       trialBalance, cashflow, agingPiutang, agingHutang,
       salesReport, labaRugi, neraca
-    } from './js/reports.js?v=11.124';
+    } from './js/reports.js?v=11.133';
 
     // ============================================================
     // UTIL
@@ -445,7 +445,7 @@
               <th class="num">Pending</th>
               <th class="num">Approved</th>
               <th class="num">Posted</th>
-              <th class="num">Rejected</th>
+              <th class="num">Revisi</th>
               <th class="num">Cancelled</th>
               <th class="num">Total Posted</th>
               <th class="num">Total All</th>
@@ -456,6 +456,7 @@
         </table>
         <div style="margin-top:6px;font-size:9px;color:#6b7280;">
           Nilai dalam rupiah. SO valas (USD) dihitung setara rupiah memakai kurs transaksi saat SO dibuat.
+          Revisi = SO yang ditolak approver dan sudah kembali ke draft untuk diperbaiki.
         </div>`;
     }
 

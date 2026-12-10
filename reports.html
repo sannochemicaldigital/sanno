@@ -196,6 +196,8 @@
         <!-- v11.124 — SO valas (USD) tampil sebagai rupiah setara (kurs transaksi) -->
         <div style="font-size:12px;color:#6b7280;margin:-4px 0 8px;">
           Nilai dalam rupiah. SO valas (USD) dihitung setara rupiah memakai kurs transaksi saat SO dibuat.
+          <b>Revisi</b> = SO yang ditolak approver dan sudah kembali ke draft untuk diperbaiki
+          (tidak menambah kolom Draft).
         </div>
         <div class="table-wrap">
           <table>
@@ -207,7 +209,7 @@
                 <th class="num">Pending</th>
                 <th class="num">Approved</th>
                 <th class="num">Posted</th>
-                <th class="num">Rejected</th>
+                <th class="num" title="SO yang ditolak approver dan sudah kembali ke draft untuk diperbaiki">Revisi</th>
                 <th class="num">Cancelled</th>
                 <th class="num">Total Posted</th>
                 <th class="num">Total All</th>
@@ -284,6 +286,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/reports-page.js?v=11.124"></script>
+  <script type="module" src="./js/reports-page.js?v=11.133"></script>
 </body>
 </html>
