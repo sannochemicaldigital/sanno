@@ -3,7 +3,7 @@ import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { preloadPermissions, hasPermission } from './permissions.js';
-import { dashboardBalances, bankBalanceSummary, plafonRkHutang, kasBalanceSummary } from './reports.js?v=11.124';
+import { dashboardBalances, bankBalanceSummary, plafonRkHutang, kasBalanceSummary } from './reports.js?v=11.133';
 import { supabase } from './supabase-client.js';
 
 // ============================================================
@@ -165,11 +165,19 @@ async function renderSalesDashboard(container) {
 
   const { data: sos, error } = await supabase
     .from('sales_orders')
-    .select('id, status, grand_total, currency, exchange_rate, grand_total_idr')
+    .select('id, status, grand_total, currency, exchange_rate, grand_total_idr, reject_reason')
     .eq('sales_id', session.user.id);
   if (error) throw error;
 
   const count = s => sos.filter(so => so.status === s).length;
+  // v11.133 — reject_so() mengembalikan SO yang ditolak ke status 'draft'
+  // (bukan 'rejected' mati) supaya bisa diperbaiki & diajukan ulang. Karena
+  // itu kartu "SO Rejected" tidak boleh hanya menghitung status 'rejected'
+  // (akan selalu 0); yang dihitung adalah SO yang perlu revisi:
+  //   draft yang punya reject_reason  +  baris lama berstatus 'rejected'.
+  const perluRevisi = sos.filter(so =>
+    (so.status === 'draft' && !!so.reject_reason) || so.status === 'rejected'
+  ).length;
   // v11.124 — SO valas (USD): angka dashboard HARUS rupiah setara, jadi pakai
   // grand_total_idr (dihitung RPC). grand_total mentah hanya untuk IDR;
   // data lama yang *_idr masih 0 dihitung grand_total × exchange_rate.
@@ -199,8 +207,9 @@ async function renderSalesDashboard(container) {
       ${hasUsd ? '<div style="font-size:11px;color:#1e40af;margin-top:2px;">termasuk SO valas (nilai rupiah setara)</div>' : ''}
     </div>
     <div class="card">
-      <div style="font-size:12px;color:#666;margin-bottom:6px;">SO Rejected</div>
-      <div style="font-size:22px;font-weight:600;color:#b91c1c;">${count('rejected')}</div>
+      <div style="font-size:12px;color:#666;margin-bottom:6px;">SO Perlu Revisi (ditolak)</div>
+      <div style="font-size:22px;font-weight:600;color:#b91c1c;">${perluRevisi}</div>
+      ${perluRevisi ? '<div style="font-size:11px;color:#b91c1c;margin-top:2px;">SO kembali ke draft — perbaiki lalu ajukan ulang</div>' : ''}
     </div>`;
 }
 

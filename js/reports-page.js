@@ -6,7 +6,7 @@ import {
   trialBalance, cashflow, agingPiutang, agingHutang,
   salesReport, labaRugi, neraca,
   ledgerAccountList, ledgerByAccount
-} from './reports.js?v=11.124';
+} from './reports.js?v=11.133';
 // v11.34 — hapus cepat jurnal dari Buku Besar (khusus superadmin).
 // Fungsi data layer ini sama dengan yang dipakai halaman Jurnal
 // (RPC delete_journal_with_lock, guard periode di server).
@@ -852,7 +852,7 @@ async function loadSalesReport() {
         <td data-label="Pending" class="num">${fmtInt(r.pending)}</td>
         <td data-label="Approved" class="num">${fmtInt(r.approved)}</td>
         <td data-label="Posted" class="num pos">${fmtInt(r.posted)}</td>
-        <td data-label="Rejected" class="num">${fmtInt(r.rejected)}</td>
+        <td data-label="Revisi" class="num">${fmtInt(r.rejected)}</td>
         <td data-label="Cancelled" class="num">${fmtInt(r.cancelled)}</td>
         <td data-label="Total Posted" class="num">${fmt(r.total_posted)}</td>
         <td data-label="Total All" class="num">${fmt(r.total_all)}</td>
@@ -1021,7 +1021,7 @@ function exportCsv() {
   } else if (d.type === 'sp') {
     filename = 'penjualan-per-sales';
     headers = ['Sales', 'Email', 'Total SO', 'Draft', 'Pending', 'Approved',
-               'Posted', 'Rejected', 'Cancelled', 'Total Posted', 'Total All'];
+               'Posted', 'Revisi', 'Cancelled', 'Total Posted', 'Total All'];
     rows = d.rows.map(r => [
       r.sales_name, r.sales_email, r.total_so, r.draft, r.pending, r.approved,
       r.posted, r.rejected, r.cancelled, r.total_posted, r.total_all

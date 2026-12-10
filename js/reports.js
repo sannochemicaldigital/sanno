@@ -664,7 +664,7 @@ export async function salesReport({ from = null, to = null } = {}) {
 
   let q = supabase
     .from('sales_orders')
-    .select('id, so_no, so_date, sales_id, status, total_amount, ppn_amount, grand_total, currency, exchange_rate, grand_total_idr');
+    .select('id, so_no, so_date, sales_id, status, total_amount, ppn_amount, grand_total, currency, exchange_rate, grand_total_idr, reject_reason');
   if (from) q = q.gte('so_date', from);
   if (to)   q = q.lte('so_date', to);
   const { data: orders, error: oErr } = await q;
@@ -704,7 +704,16 @@ export async function salesReport({ from = null, to = null } = {}) {
     b.total_all += soIdr(o);
 
     switch (o.status) {
-      case 'draft':            b.draft++; break;
+      // v11.133 — reject_so() mengembalikan SO yang ditolak ke status 'draft'
+      // (bukan 'rejected' mati) supaya bisa diperbaiki & diajukan ulang.
+      // Karena itu SO draft yang masih menyimpan reject_reason dihitung
+      // sebagai "Revisi" (dulu kolom "Rejected"), BUKAN Draft. Draft bersih
+      // tetap Draft dan baris lama berstatus 'rejected' tetap ikut "Revisi",
+      // sehingga total_so = draft + pending + approved + posted + revisi +
+      // cancelled + delivered tidak berubah (tiap SO dihitung sekali).
+      case 'draft':
+        if (o.reject_reason) b.rejected++; else b.draft++;
+        break;
       case 'pending_approval': b.pending++; break;
       case 'approved':         b.approved++; break;
       case 'rejected':         b.rejected++; break;

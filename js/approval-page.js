@@ -9,9 +9,9 @@ import {
 } from './approval.js';
 import { getVendorRequestInfo } from './payment-request.js';
 
-// v11.126 — label tarif PPN diturunkan dari nominal SO (sales_orders tidak
-// punya kolom ppn_rate); lihat ppnRateOf() / ppnLabel() di bawah.
-const BUILD = 'v11.126';
+// v11.133 — reject SO mengembalikan status ke DRAFT (bisa diedit & diajukan
+// ulang oleh sales); lihat SQL-v11.133. Label PPN tetap seperti v11.126.
+const BUILD = 'v11.133';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -509,11 +509,17 @@ async function onApprove(soId) {
 async function onReject(soId) {
   if (!perms.reject) { toast('Tidak ada akses reject', true); return; }
   const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
-  const reason = prompt(`Alasan reject ${soLabel(so)}:`);
-  if (!reason) return;
+  // v11.133 — reject mengembalikan SO ke DRAFT (bukan 'rejected' mati), jadi
+  // alasan ini wajib jelas: sales akan membacanya di daftar Sales Order.
+  const reason = prompt(
+    `Alasan reject ${soLabel(so)}:\n\n` +
+    'SO akan dikembalikan ke DRAFT agar bisa diperbaiki & diajukan ulang ' +
+    '(nomor SO tetap). Alasan ini tampil ke sales.'
+  );
+  if (!reason || !reason.trim()) return;
   try {
-    await rejectSO(soId, reason);
-    toast('✓ SO ditolak');
+    await rejectSO(soId, reason.trim());
+    toast('✓ SO ditolak — dikembalikan ke draft');
     delete linesCache[soId];
     await refreshAll();
   } catch (err) {

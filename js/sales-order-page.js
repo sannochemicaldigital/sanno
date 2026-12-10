@@ -64,7 +64,10 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // SQL-v11.121 membaca sales_orders.is_export untuk menetapkan tarif PPN 0
 // (so_recalc_totals), lalu SQL-v11.122 melewati baris Cr 2-1300 di jurnal DO,
 // dan invoice/piutang ikut ppn_amount = 0. Tidak ada RPC yang diubah.
-const BUILD = 'v11.131';
+// v11.133 — SO yang ditolak approver KEMBALI KE DRAFT (SQL-v11.133), jadi
+// daftar SO menampilkan catatan alasan penolakan pada baris draft dan tombol
+// Edit / Submit Approval / Batal otomatis muncul lagi (nomor SO tetap).
+const BUILD = 'v11.133';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -90,7 +93,9 @@ const state = {
   kursKmkDate: null,        // v11.124 — tanggal berlaku KMK yang dipakai
   kursKmkError: null,       // v11.124 — pesan bila tabel KMK belum bisa dibaca
   role: null,
-  perms: { create: false, edit: false, submit: false, cancel: false }
+  perms: { create: false, edit: false, submit: false, cancel: false },
+  soList: []                // v11.133 — baris daftar SO terakhir (untuk
+                            // konfirmasi submit ulang setelah reject)
 };
 
 // ============================================================
@@ -151,6 +156,19 @@ function fmtDate(d) {
   return new Date(d).toLocaleDateString('id-ID', {
     day: '2-digit', month: 'short', year: 'numeric'
   });
+}
+
+// v11.133 — catatan penolakan pada SO draft. reject_so() mengembalikan status
+// ke 'draft' sambil menyimpan reject_reason/rejected_at, jadi sales tahu apa
+// yang harus diperbaiki sebelum submit ulang. Hanya ditampilkan untuk draft;
+// setelah submit ulang (pending_approval) catatan ini tidak tampil lagi.
+function rejectNote(so) {
+  if (!so || so.status !== 'draft' || !so.reject_reason) return '';
+  const kapan = so.rejected_at ? ' · ' + fmtDate(so.rejected_at) : '';
+  return `<div style="margin-top:6px;font-size:12px;color:#b91c1c;`
+    + `background:#fef2f2;border-left:3px solid #ef4444;padding:4px 8px;`
+    + `border-radius:4px;">Ditolak: ${esc(so.reject_reason)}${esc(kapan)}`
+    + ` — perbaiki lalu ajukan ulang.</div>`;
 }
 
 // ============================================================
@@ -1463,6 +1481,7 @@ async function renderSOList() {
   wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Memuat...</div>';
   try {
     const list = await listSOs({ limit: 50 });
+    state.soList = list;   // v11.133 — dipakai konfirmasi submit ulang
     if (!list.length) {
       wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Belum ada SO.</div>';
       return;
@@ -1518,6 +1537,7 @@ async function renderSOList() {
               <div style="color:#6b7280;font-size:12px;">${so.so_date}</div>
             </div>
           </div>
+          ${rejectNote(so)}
           ${actHtml}
         </div>`;
     }).join('');
@@ -1683,7 +1703,14 @@ async function onEdit(soId) {
 // ============================================================
 async function onSubmitApproval(soId) {
   if (!state.perms.submit) { toast('Tidak ada akses submit', true); return; }
-  if (!confirm('Submit SO ini untuk approval?')) return;
+  // v11.133 — bila SO ini sebelumnya ditolak, ingatkan bahwa alasan reject
+  // harus sudah diperbaiki sebelum diajukan ulang.
+  const so = (state.soList || []).find(r => Number(r.id) === Number(soId)) || null;
+  const pesan = so && so.reject_reason
+    ? `SO ini sebelumnya DITOLAK:\n"${so.reject_reason}"\n\n`
+      + 'Pastikan perbaikannya sudah disimpan. Submit lagi untuk approval?'
+    : 'Submit SO ini untuk approval?';
+  if (!confirm(pesan)) return;
   try {
     await submitSO(soId);
     toast('✓ SO submitted untuk approval');

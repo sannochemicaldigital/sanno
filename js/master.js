@@ -8,15 +8,18 @@ import {
   listShipAddresses, createShipAddress, updateShipAddress,
   setShipAddressActive, deleteShipAddress
 } from './partners.js?v=11.93.1';
-import { listItems, createItem, updateItemName, suggestItemSku, isItemSkuUsed } from './items.js?v=11.80.1';
+import { listItems, createItem, updateItemName, suggestItemSku, isItemSkuUsed,
+         listItemPackagings, saveItemPackaging, setItemPackagingActive,
+         deleteItemPackaging, getItemUsage } from './items.js?v=11.132';
+import { listSalesCategories } from './sales-catalog.js?v=11.132';
 import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.130.1';
-console.log('[master] build v11.130.1 — pencarian pada Daftar Akun, Partner, Item, '
-  + 'dan Lokasi Pengiriman (multi-kata, tidak peka huruf besar; penghitung hasil '
-  + 'di samping kotak cari)');
+document.body.dataset.build = '11.132';
+console.log('[master] build v11.132 — kartu profil (drawer kanan) saat baris '
+  + 'Item/Partner diklik, termasuk sub-tabel Opsi Kemasan (nama jual & isi '
+  + 'berbeda, sumber stok sama) dengan CRUD untuk admin+.');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -89,7 +92,16 @@ const state = {
   partners: [],            // cache daftar partner (judul kartu lokasi)
   shipPartnerId: null,     // partner yang kartu lokasi pengirimannya sedang dibuka
   shipAddresses: [],       // cache lokasi pengiriman partner tsb (untuk form edit)
-  editingShipAddrId: null  // v11.93 — lokasi yang sedang diubah
+  editingShipAddrId: null, // v11.93 — lokasi yang sedang diubah
+
+  // v11.132 — kartu profil (drawer kanan) + opsi kemasan item
+  profileType: null,       // 'item' | 'partner' (kartu yang sedang terbuka)
+  profileItemId: null,     // item yang kartunya terbuka
+  profilePartnerId: null,  // partner yang kartunya terbuka
+  packagings: [],          // cache kemasan item tsb (dari RPC list_item_packagings)
+  editingPackId: null,     // kemasan yang sedang diubah di form kartu
+  canDeleteItem: false,    // v11.132 — izin inventory.item.delete (rincian pemakaian)
+  salesCategories: null    // cache kategori katalog sales (nama kategori per id)
 };
 
 const canEdit = () =>
@@ -118,6 +130,15 @@ const canEdit = () =>
 
   // v11.55.0 — hak edit nama item (admin+, key inventory.item.edit dari SQL-v11.28)
   state.canEditItem = await hasPermission('inventory.item.edit');
+  // v11.132 — rincian "Dipakai di" hanya bisa dibaca pemegang item.delete
+  // (RPC item_usage_list menjaga dirinya dengan izin tsb), jadi tombolnya
+  // tidak ditampilkan kalau tidak berhak.
+  try {
+    state.canDeleteItem = await hasPermission('inventory.item.delete');
+  } catch (err) {
+    state.canDeleteItem = false;
+    console.warn('[master] gagal memeriksa izin inventory.item.delete:', err?.message || err);
+  }
 
   await Promise.all([renderAccounts(), renderPartners(), renderItems()]);
 
@@ -154,6 +175,16 @@ const canEdit = () =>
   }
   const shipCloseBtn = document.getElementById('shipAddrCloseBtn');
   if (shipCloseBtn) shipCloseBtn.addEventListener('click', closeShipAddresses);
+
+  // v11.132 — kartu profil (drawer kanan). Elemennya dijaga: kalau browser
+  // masih menyajikan master.html lama, halaman tidak ikut rusak.
+  const pfCloseBtn = document.getElementById('profileCloseBtn');
+  if (pfCloseBtn) pfCloseBtn.addEventListener('click', closeProfile);
+  const pfBackdrop = document.getElementById('profileBackdrop');
+  if (pfBackdrop) pfBackdrop.addEventListener('click', closeProfile);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeProfile();
+  });
 
   // Auto-format kode akun saat blur (ketik 11140 -> 1-1140)
   document.getElementById('form-account').code.addEventListener('blur', (e) => {
@@ -377,7 +408,7 @@ function paintPartners() {
   setCount('count-partners', rows.length, state.partners.length, 'partner');
 
   tb.innerHTML = rows.map(p => `
-      <tr data-partner-id="${p.id}">
+      <tr class="pf-row" data-partner-id="${p.id}" title="Klik untuk membuka kartu profil partner">
         <td data-label="Kode">${esc(p.code || '—')}</td>
         <td data-label="Nama">${partnerNameHtml(p)}</td>
         <td data-label="Tipe">${esc(PARTNER_TYPE_LABEL[p.type] || p.type)}</td>
@@ -400,6 +431,13 @@ function paintPartners() {
   // v11.93 — buka kartu "Lokasi Pengiriman" untuk partner ini.
   tb.querySelectorAll('.btn-ship-partner').forEach(btn => {
     btn.addEventListener('click', () => openShipAddresses(Number(btn.dataset.id)));
+  });
+  // v11.132 — klik baris (selain tombol Aksi) membuka kartu profil partner.
+  tb.querySelectorAll('tr[data-partner-id]').forEach(tr => {
+    tr.addEventListener('click', (ev) => {
+      if (ev.target.closest('button')) return;
+      openPartnerCard(Number(tr.dataset.partnerId));
+    });
   });
 }
 
@@ -775,13 +813,17 @@ async function renderItems() {
 function paintItems() {
   const tb = document.getElementById('tbody-items');
   const q = searchQuery('search-items');
-  const rows = state.items.filter(i => matchesQuery(q, [i.sku, i.name, i.unit]));
+  // v11.132 — pencarian juga mencakup nama beli/jual & label kemasan lama,
+  // supaya item bisa ditemukan lewat nama yang dipakai saat menjual.
+  const rows = state.items.filter(i => matchesQuery(q, [
+    i.sku, i.name, i.unit, i.nama_beli, i.nama_jual, i.packaging_nama
+  ]));
   setCount('count-items', rows.length, state.items.length, 'item');
 
   tb.innerHTML = rows.map(i => `
-      <tr data-item-id="${i.id}">
+      <tr class="pf-row" data-item-id="${i.id}" title="Klik untuk membuka kartu profil item">
         <td data-label="SKU">${esc(i.sku)}</td>
-        <td data-label="Nama">${esc(i.name)}</td>
+        <td data-label="Nama">${itemNameHtml(i)}</td>
         <td data-label="Satuan">${esc(i.unit)}</td>
         <td data-label="Stok">${Number(i.stock_qty).toLocaleString('id-ID')}</td>
         <td data-label="Avg Cost">${fmtMoney(i.avg_cost)}</td>
@@ -796,6 +838,13 @@ function paintItems() {
 
   tb.querySelectorAll('.btn-edit-item').forEach(btn => {
     btn.addEventListener('click', () => startEditItem(Number(btn.dataset.id)));
+  });
+  // v11.132 — klik baris (selain tombol Aksi) membuka kartu profil item.
+  tb.querySelectorAll('tr[data-item-id]').forEach(tr => {
+    tr.addEventListener('click', (ev) => {
+      if (ev.target.closest('button')) return;
+      openItemCard(Number(tr.dataset.itemId));
+    });
   });
 }
 
@@ -901,5 +950,674 @@ async function onSubmitItem(e) {
       : 'Gagal simpan item: ' + (err.message || err), true);
   } finally {
     btn.disabled = false;
+  }
+}
+
+
+// ============================================================================
+// v11.132 — KARTU PROFIL (drawer kanan) UNTUK ITEM & PARTNER
+// ============================================================================
+// Kenapa kartu (bukan langsung form): daftar master hanya memuat beberapa
+// kolom, sehingga banyak data penting (nama beli/jual, isi kemasan, katalog
+// sales, lokasi kirim, dll) tidak pernah terlihat. Dengan klik baris, semua
+// isi master tampil di satu tempat, dan tombol Edit mengisi form yang sudah
+// ada (tidak ada form kedua yang bisa berbeda isi).
+//
+// Opsi kemasan (v11.132) khusus item: satu item = satu sumber stok & HPP,
+// tetapi boleh dijual dengan beberapa kemasan bernama sendiri
+// (public.item_packagings lewat RPC SQL-v11.132).
+// ============================================================================
+
+const PF_EMPTY = '<span style="color:#9ca3af;">—</span>';
+
+// Satu baris <dt>/<dd> kartu profil.
+function pfRow(label, value) {
+  const isi = (value === null || value === undefined || value === '')
+    ? PF_EMPTY
+    : value;
+  return `<dt>${esc(label)}</dt><dd>${isi}</dd>`;
+}
+
+function fmtNum(v, maxFrac = 4) {
+  return Number(v || 0).toLocaleString('id-ID', { maximumFractionDigits: maxFrac });
+}
+
+function pfBadge(text, jenis = '') {
+  return `<span class="pf-badge ${jenis}">${esc(text)}</span>`;
+}
+
+// Nama item di daftar: kalau nama jual/nama beli berbeda, tampilkan sebagai
+// baris kecil supaya kelihatan produk itu dijual dengan nama lain.
+function itemNameHtml(i) {
+  const jual = String(i.nama_jual ?? '').trim();
+  const beli = String(i.nama_beli ?? '').trim();
+  let extra = '';
+  if (jual && jual !== String(i.name ?? '').trim()) {
+    extra += `<div style="font-size:12px;color:#6b7280;margin-top:2px;">Jual: ${esc(jual)}</div>`;
+  }
+  if (beli && beli !== jual) {
+    extra += `<div style="font-size:12px;color:#9ca3af;margin-top:2px;">Beli: ${esc(beli)}</div>`;
+  }
+  return esc(i.name) + extra;
+}
+
+// Kemasan LAMA (kolom items.packaging_*) — tetap ditampilkan sebagai rujukan
+// karena SO versi sekarang (so_pack_info) masih membacanya.
+function legacyPackInfo(it) {
+  const unit = String(it?.unit ?? '').trim();
+  const isLtr = ['ltr', 'liter', 'lt'].includes(unit.toLowerCase());
+  const isi = Number(isLtr ? it?.packaging_isi_ltr : it?.packaging_isi_kg) || 0;
+  return {
+    label: String(it?.packaging_nama ?? '').trim() || '',
+    isi: isi > 0 ? isi : 0,
+    unit: unit || 'pcs'
+  };
+}
+
+function openProfile() {
+  const drawer  = document.getElementById('profileDrawer');
+  const back    = document.getElementById('profileBackdrop');
+  if (!drawer || !back) return false;
+  drawer.classList.add('open');
+  back.classList.add('show');
+  drawer.setAttribute('aria-hidden', 'false');
+  document.body.style.overflow = 'hidden';
+  return true;
+}
+
+function closeProfile() {
+  const drawer = document.getElementById('profileDrawer');
+  const back   = document.getElementById('profileBackdrop');
+  if (drawer) {
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+  }
+  if (back) back.classList.remove('show');
+  document.body.style.overflow = '';
+
+  state.profileType = null;
+  state.profileItemId = null;
+  state.profilePartnerId = null;
+  state.packagings = [];
+  state.editingPackId = null;
+  const body = document.getElementById('profileBody');
+  if (body) body.innerHTML = '';
+}
+
+
+
+// ------------------------------------------------------------
+// KARTU ITEM
+// ------------------------------------------------------------
+async function openItemCard(itemId) {
+  const it = state.items.find(x => Number(x.id) === Number(itemId));
+  if (!it) { toast('Item tidak ditemukan', true); return; }
+
+  const drawer = document.getElementById('profileDrawer');
+  const body   = document.getElementById('profileBody');
+  if (!drawer || !body) {
+    toast('master.html masih versi lama (cache browser). Muat ulang dengan Ctrl+F5.', true);
+    return;
+  }
+
+  state.profileType = 'item';
+  state.profileItemId = Number(itemId);
+  state.profilePartnerId = null;
+  state.editingPackId = null;
+  state.packagings = [];
+
+  document.getElementById('profileKicker').textContent = 'Profil Item';
+  document.getElementById('profileTitle').textContent = `${it.sku} — ${it.name}`;
+  document.getElementById('profileSubtitle').textContent =
+    `Sumber stok & HPP untuk semua kemasan/nama jual di bawah. Satuan dasar: ${it.unit || 'pcs'}.`;
+
+  body.innerHTML = itemCardHtml(it);
+  if (!openProfile()) return;
+
+  const editBtn = document.getElementById('pfEditItemBtn');
+  if (editBtn) {
+    editBtn.addEventListener('click', () => {
+      closeProfile();
+      startEditItem(Number(it.id));
+    });
+  }
+
+  fillCardSalesInfo(it);          // kategori katalog (tidak menunggu)
+  fillCardUsageInfo(it);          // rincian pemakaian (izin item.delete)
+  await renderCardPackagings();   // butuh RPC kemasan
+}
+
+function itemCardHtml(it) {
+  const stok   = Number(it.stock_qty) || 0;
+  const min    = Number(it.min_stock) || 0;
+  const hpp    = Number(it.avg_cost) || 0;
+  const nilai  = stok * hpp;
+  const unit   = String(it.unit || 'pcs');
+  const leg    = legacyPackInfo(it);
+
+  const stokBadge = (min > 0 && stok <= min)
+    ? pfBadge(stok <= 0 ? 'Stok habis' : 'Di bawah minimum', 'warn')
+    : pfBadge('Aman', 'aktif');
+  const aktifBadge = it.is_active === false
+    ? pfBadge('Nonaktif', 'nonaktif')
+    : pfBadge('Aktif', 'aktif');
+
+  const legacyHtml = leg.isi > 0
+    ? `<dl class="pf-grid" style="margin-top:6px;">
+         ${pfRow('Label lama', esc(leg.label || 'Drum'))}
+         ${pfRow('Isi lama', `${fmtNum(leg.isi)} ${esc(leg.unit)}`)}
+       </dl>
+       <p class="pf-note">Kolom kemasan lama di <code>items</code> masih dipakai
+       Sales Order versi sekarang. Kemasan tambahan di bawah ini dipakai mulai
+       versi SO berikutnya; stok tetap dihitung per item.</p>`
+    : '';
+
+  return `
+    <section class="pf-section">
+      <h4>Identitas</h4>
+      <dl class="pf-grid">
+        ${pfRow('SKU', esc(it.sku))}
+        ${pfRow('Nama', esc(it.name))}
+        ${pfRow('Nama beli', it.nama_beli ? esc(it.nama_beli) : '')}
+        ${pfRow('Nama jual lama', it.nama_jual ? esc(it.nama_jual) : '')}
+        ${pfRow('Satuan dasar', esc(unit))}
+        ${pfRow('Status', aktifBadge)}
+      </dl>
+      <div class="pf-actions" style="margin-top:10px;">
+        ${state.canEditItem
+          ? `<button type="button" class="btn btn-sm btn-primary" id="pfEditItemBtn">Edit nama item</button>`
+          : `<span class="pf-note">Akun Anda hanya bisa melihat data item.</span>`}
+      </div>
+    </section>
+
+    <section class="pf-section">
+      <h4>Stok &amp; HPP</h4>
+      <dl class="pf-grid">
+        ${pfRow(`Stok (${esc(unit)})`, fmtNum(stok))}
+        ${pfRow(`Min stok (${esc(unit)})`, fmtNum(min))}
+        ${pfRow('Status stok', stokBadge)}
+        ${pfRow('HPP rata-rata / ' + esc(unit), fmtMoney(hpp))}
+        ${pfRow('Nilai stok', fmtMoney(nilai))}
+      </dl>
+    </section>
+
+    <section class="pf-section">
+      <h4>Katalog sales</h4>
+      <div id="pfSalesInfo" class="pf-empty">Memuat katalog…</div>
+    </section>
+
+    <section class="pf-section">
+      <h4>Opsi kemasan &amp; nama jual</h4>
+      <p class="pf-note">Satu item boleh dijual dalam beberapa kemasan. Isi kemasan
+        dihitung dalam satuan dasar <b>${esc(unit)}</b>, jadi stok, HPP, dan jurnal
+        tetap satu sumber.</p>
+      <div id="pfPackWrap" class="pf-empty">Memuat kemasan…</div>
+      <div id="pfPackFormWrap"></div>
+      ${legacyHtml}
+    </section>
+
+    <section class="pf-section">
+      <h4>Dipakai di</h4>
+      <div id="pfUsageInfo" class="pf-empty">Memuat…</div>
+    </section>
+  `;
+}
+
+
+
+// ------------------------------------------------------------
+// OPSI KEMASAN DI KARTU ITEM
+// ------------------------------------------------------------
+async function renderCardPackagings() {
+  const wrap     = document.getElementById('pfPackWrap');
+  const formWrap = document.getElementById('pfPackFormWrap');
+  const itemId   = state.profileItemId;
+  if (!wrap || !itemId) return;
+
+  wrap.className = 'pf-empty';
+  wrap.textContent = 'Memuat kemasan…';
+  try {
+    state.packagings = await listItemPackagings(itemId);
+  } catch (err) {
+    wrap.className = '';
+    wrap.innerHTML = `<div style="font-size:12px;color:#b91c1c;">${esc(err.message || err)}</div>`;
+    if (formWrap) formWrap.innerHTML = '';
+    return;
+  }
+  paintCardPackagings();
+}
+
+function packStatusHtml(p) {
+  const badges = [];
+  if (p.is_default) badges.push(pfBadge('Utama', 'utama'));
+  badges.push(p.is_active ? pfBadge('Aktif', 'aktif') : pfBadge('Nonaktif', 'nonaktif'));
+  return badges.join(' ');
+}
+
+function packPriceHtml(p) {
+  const idr = p.price_idr == null ? null : Number(p.price_idr);
+  const usd = p.price_usd == null ? null : Number(p.price_usd);
+  const baris = [];
+  if (idr != null && Number.isFinite(idr)) baris.push(fmtMoney(idr));
+  if (usd != null && Number.isFinite(usd)) baris.push('USD ' + fmtNum(usd, 2));
+  if (baris.length === 0) {
+    return '<span style="color:#9ca3af;">ikut price list × isi</span>';
+  }
+  return baris.join('<br>');
+}
+
+function paintCardPackagings() {
+  const wrap     = document.getElementById('pfPackWrap');
+  const formWrap = document.getElementById('pfPackFormWrap');
+  if (!wrap) return;
+
+  const it   = state.items.find(x => Number(x.id) === Number(state.profileItemId));
+  const unit = String(it?.unit || 'pcs');
+  const rows = state.packagings || [];
+
+  wrap.className = '';
+  if (rows.length === 0) {
+    wrap.innerHTML = `<p class="pf-empty">Belum ada opsi kemasan.
+      ${state.canEditItem ? 'Tambahkan di bawah (mis. Drum 200 L, Jerigen 20 L).'
+        : 'Hanya admin yang bisa menambah kemasan.'}</p>`;
+  } else {
+    wrap.innerHTML = `
+      <div class="table-wrap">
+        <table class="pf-table">
+          <thead><tr>
+            <th>Label</th><th>Nama jual</th><th>Isi</th><th>Harga</th><th>Status</th><th>Aksi</th>
+          </tr></thead>
+          <tbody>
+            ${rows.map(p => `
+              <tr>
+                <td>${esc(p.label)}${p.note ? `<div style="font-size:11px;color:#9ca3af;">${esc(p.note)}</div>` : ''}</td>
+                <td>${p.sell_name ? esc(p.sell_name) : '<span style="color:#9ca3af;">= nama item</span>'}</td>
+                <td>${fmtNum(p.qty_in_base)} ${esc(p.base_unit || unit)}</td>
+                <td>${packPriceHtml(p)}</td>
+                <td>${packStatusHtml(p)}</td>
+                <td>
+                  ${state.canEditItem ? `
+                    <button class="btn btn-sm btn-pack-edit" data-id="${p.id}">Ubah</button>
+                    <button class="btn btn-sm btn-pack-toggle" data-id="${p.id}" data-aktif="${p.is_active ? '0' : '1'}">${p.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                    <button class="btn btn-sm btn-danger btn-pack-del" data-id="${p.id}">Hapus</button>
+                  ` : '<span style="color:#9ca3af;">—</span>'}
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }
+
+  if (formWrap) {
+    formWrap.innerHTML = state.canEditItem ? packFormHtml(unit) : '';
+  }
+
+  wrap.querySelectorAll('.btn-pack-edit').forEach(btn => {
+    btn.addEventListener('click', () => startEditPack(Number(btn.dataset.id)));
+  });
+  wrap.querySelectorAll('.btn-pack-toggle').forEach(btn => {
+    btn.addEventListener('click', () => togglePack(Number(btn.dataset.id), btn.dataset.aktif === '1'));
+  });
+  wrap.querySelectorAll('.btn-pack-del').forEach(btn => {
+    btn.addEventListener('click', () => removePack(Number(btn.dataset.id)));
+  });
+
+  if (formWrap) {
+    const form = document.getElementById('pfPackForm');
+    if (form) form.addEventListener('submit', onSubmitPack);
+    const resetBtn = document.getElementById('pfPackResetBtn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        resetPackForm();
+        toast('Edit kemasan dibatalkan');
+      });
+    }
+  }
+
+  // Setelah render ulang, kembalikan mode edit kalau masih mengubah kemasan.
+  if (state.editingPackId) startEditPack(state.editingPackId);
+}
+
+
+
+function packFormHtml(unit) {
+  return `
+    <form id="pfPackForm" class="pf-form" autocomplete="off">
+      <h4 style="margin:0 0 8px;">${state.editingPackId ? 'Ubah kemasan' : 'Tambah kemasan'}</h4>
+      <div class="grid">
+        <div class="form-row"><label>Label kemasan *</label>
+          <input name="label" maxlength="60" required placeholder="mis. Drum 200 L"></div>
+        <div class="form-row"><label>Nama jual (opsional)</label>
+          <input name="sell_name" maxlength="150" placeholder="mis. Sanmol Drum 200 L"></div>
+        <div class="form-row"><label>Isi (${esc(unit)}) *</label>
+          <input name="qty_in_base" type="number" step="0.0001" min="0.0001" required placeholder="mis. 200"></div>
+        <div class="form-row"><label>Harga IDR / kemasan</label>
+          <input name="price_idr" type="number" step="1" min="0" placeholder="opsional"></div>
+        <div class="form-row"><label>Harga USD / kemasan</label>
+          <input name="price_usd" type="number" step="0.01" min="0" placeholder="opsional"></div>
+        <div class="form-row"><label>Urutan tampil</label>
+          <input name="sort_order" type="number" step="1" value="10"></div>
+        <div class="form-row"><label>Catatan</label>
+          <input name="note" maxlength="200" placeholder="opsional"></div>
+        <div class="form-row"><label>Status</label>
+          <label class="pf-check"><input type="checkbox" name="is_default"> Kemasan utama (otomatis dipilih)</label>
+          <label class="pf-check" style="margin-top:6px;"><input type="checkbox" name="is_active" checked> Aktif</label>
+        </div>
+      </div>
+      <p class="pf-note">Isi kemasan dalam satuan dasar item (${esc(unit)}). Harga boleh
+        dikosongkan; harga jual mengikuti price list × isi kemasan.</p>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary btn-sm" id="pfPackSaveBtn">Simpan kemasan</button>
+        <button type="button" class="btn btn-sm" id="pfPackResetBtn" style="display:none;">Batal edit</button>
+      </div>
+    </form>`;
+}
+
+function resetPackForm() {
+  state.editingPackId = null;
+  const form = document.getElementById('pfPackForm');
+  if (form) {
+    form.reset();
+    if (form.is_active) form.is_active.checked = true;
+    if (form.sort_order) form.sort_order.value = 10;
+  }
+  const saveBtn = document.getElementById('pfPackSaveBtn');
+  if (saveBtn) saveBtn.textContent = 'Simpan kemasan';
+  const resetBtn = document.getElementById('pfPackResetBtn');
+  if (resetBtn) resetBtn.style.display = 'none';
+  const judul = document.querySelector('#pfPackForm h4');
+  if (judul) judul.textContent = 'Tambah kemasan';
+}
+
+function startEditPack(packId) {
+  const p = (state.packagings || []).find(x => Number(x.id) === Number(packId));
+  const form = document.getElementById('pfPackForm');
+  if (!p || !form) return;
+
+  state.editingPackId = Number(packId);
+  form.label.value = p.label || '';
+  form.sell_name.value = p.sell_name || '';
+  form.qty_in_base.value = Number(p.qty_in_base) || '';
+  form.price_idr.value = p.price_idr == null ? '' : Number(p.price_idr);
+  form.price_usd.value = p.price_usd == null ? '' : Number(p.price_usd);
+  form.sort_order.value = Number(p.sort_order) || 10;
+  form.note.value = p.note || '';
+  form.is_default.checked = !!p.is_default;
+  form.is_active.checked = p.is_active !== false;
+
+  const saveBtn = document.getElementById('pfPackSaveBtn');
+  if (saveBtn) saveBtn.textContent = 'Simpan perubahan kemasan';
+  const resetBtn = document.getElementById('pfPackResetBtn');
+  if (resetBtn) resetBtn.style.display = 'inline-block';
+  const judul = document.querySelector('#pfPackForm h4');
+  if (judul) judul.textContent = `Ubah kemasan: ${p.label}`;
+
+  form.label.focus();
+  form.label.select?.();
+}
+
+async function onSubmitPack(e) {
+  e.preventDefault();
+  const form = e.target;
+  const btn  = document.getElementById('pfPackSaveBtn');
+  if (btn) btn.disabled = true;
+  try {
+    await saveItemPackaging({
+      id: state.editingPackId,
+      itemId: state.profileItemId,
+      label: form.label.value,
+      sellName: form.sell_name.value,
+      qtyInBase: form.qty_in_base.value,
+      priceIdr: form.price_idr.value === '' ? null : Number(form.price_idr.value),
+      priceUsd: form.price_usd.value === '' ? null : Number(form.price_usd.value),
+      isDefault: form.is_default.checked,
+      isActive: form.is_active.checked,
+      sortOrder: Number(form.sort_order.value) || 10,
+      note: form.note.value
+    });
+    state.editingPackId = null;
+    toast('Kemasan item disimpan');
+    await renderCardPackagings();
+  } catch (err) {
+    toast(err.message || 'Gagal menyimpan kemasan', true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function togglePack(packId, aktif) {
+  try {
+    await setItemPackagingActive(packId, aktif);
+    toast(aktif ? 'Kemasan diaktifkan' : 'Kemasan dinonaktifkan');
+    await renderCardPackagings();
+  } catch (err) {
+    toast(err.message || 'Gagal mengubah status kemasan', true);
+  }
+}
+
+async function removePack(packId) {
+  const p = (state.packagings || []).find(x => Number(x.id) === Number(packId));
+  const label = p ? `${p.label} (${fmtNum(p.qty_in_base)} ${p.base_unit || ''})`.trim() : 'ini';
+  if (!confirm(`Hapus kemasan "${label}"?\n\nStok, HPP, jurnal, dan dokumen lama TIDAK berubah `
+             + '(dokumen menyimpan snapshot kemasan).')) return;
+  try {
+    await deleteItemPackaging(packId);
+    if (Number(state.editingPackId) === Number(packId)) state.editingPackId = null;
+    toast('Kemasan dihapus');
+    await renderCardPackagings();
+  } catch (err) {
+    toast(err.message || 'Gagal menghapus kemasan', true);
+  }
+}
+
+
+
+// ------------------------------------------------------------
+// KATALOG SALES & PEMAKAIAN ITEM (pelengkap kartu item)
+// ------------------------------------------------------------
+async function fillCardSalesInfo(it) {
+  const box = document.getElementById('pfSalesInfo');
+  if (!box) return;
+
+  const tampil = it.is_sales_visible === false
+    ? pfBadge('Disembunyikan dari katalog', 'nonaktif')
+    : pfBadge('Tampil di katalog', 'aktif');
+
+  let kategori = '<span style="color:#9ca3af;">tanpa kategori</span>';
+  if (it.sales_category_id) {
+    try {
+      if (!state.salesCategories) state.salesCategories = await listSalesCategories();
+      const c = (state.salesCategories || []).find(
+        x => Number(x.id) === Number(it.sales_category_id));
+      kategori = c ? esc(c.name) : '#' + esc(it.sales_category_id);
+    } catch (err) {
+      kategori = '#' + esc(it.sales_category_id);
+      console.warn('[master] gagal memuat kategori sales:', err?.message || err);
+    }
+  }
+
+  if (!document.getElementById('pfSalesInfo')) return;   // kartu bisa sudah ditutup
+  box.className = '';
+  box.innerHTML = `<dl class="pf-grid">
+      ${pfRow('Status katalog', tampil)}
+      ${pfRow('Kategori', kategori)}
+    </dl>
+    <p class="pf-note">Kategori & status tampil diatur di halaman <b>Inventory →
+    Katalog Sales</b>.</p>`;
+}
+
+async function fillCardUsageInfo(it) {
+  const box = document.getElementById('pfUsageInfo');
+  if (!box) return;
+
+  if (!state.canDeleteItem) {
+    box.className = 'pf-empty';
+    box.textContent = 'Rincian pemakaian item hanya bisa dilihat pemegang izin "inventory.item.delete" (superadmin).';
+    return;
+  }
+
+  try {
+    const rows = await getItemUsage(it.id);
+    if (!document.getElementById('pfUsageInfo')) return;
+    box.className = '';
+    if (!rows || rows.length === 0) {
+      box.innerHTML = '<p class="pf-empty">Belum dipakai di dokumen mana pun '
+        + '(item ini masih bisa dihapus kalau stok & HPP nol).</p>';
+      return;
+    }
+    box.innerHTML = `
+      <table class="pf-table">
+        <thead><tr><th>Tabel</th><th>Kolom</th><th>Jumlah baris</th></tr></thead>
+        <tbody>
+          ${rows.map(r => `<tr>
+            <td>${esc(r.tabel)}</td>
+            <td>${esc(r.kolom)}</td>
+            <td>${Number(r.jumlah || 0).toLocaleString('id-ID')}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+      <p class="pf-note">Item yang sudah dipakai tidak bisa dihapus; nonaktifkan saja
+      supaya hilang dari pilihan transaksi baru.</p>`;
+  } catch (err) {
+    if (!document.getElementById('pfUsageInfo')) return;
+    box.className = 'pf-empty';
+    box.textContent = 'Rincian pemakaian tidak bisa dimuat: ' + (err.message || err);
+  }
+}
+
+
+
+// ------------------------------------------------------------
+// KARTU PARTNER
+// ------------------------------------------------------------
+async function openPartnerCard(partnerId) {
+  const p = state.partners.find(x => Number(x.id) === Number(partnerId));
+  if (!p) { toast('Partner tidak ditemukan', true); return; }
+
+  const drawer = document.getElementById('profileDrawer');
+  const body   = document.getElementById('profileBody');
+  if (!drawer || !body) {
+    toast('master.html masih versi lama (cache browser). Muat ulang dengan Ctrl+F5.', true);
+    return;
+  }
+
+  state.profileType = 'partner';
+  state.profilePartnerId = Number(partnerId);
+  state.profileItemId = null;
+  state.packagings = [];
+  state.editingPackId = null;
+
+  document.getElementById('profileKicker').textContent = 'Profil Partner';
+  document.getElementById('profileTitle').textContent = `${p.code || '—'} — ${p.name}`;
+  document.getElementById('profileSubtitle').textContent =
+    `${PARTNER_TYPE_LABEL[p.type] || p.type}`;
+
+  body.innerHTML = partnerCardHtml(p);
+  if (!openProfile()) return;
+
+  const editBtn = document.getElementById('pfEditPartnerBtn');
+  if (editBtn) {
+    editBtn.addEventListener('click', () => {
+      closeProfile();
+      startEditPartner(Number(p.id));
+    });
+  }
+  const lokasiBtn = document.getElementById('pfOpenLokasiBtn');
+  if (lokasiBtn) {
+    lokasiBtn.addEventListener('click', () => {
+      closeProfile();
+      openShipAddresses(Number(p.id));
+    });
+  }
+
+  await fillCardShipAddresses(p);
+}
+
+function partnerCardHtml(p) {
+  const aktif = p.is_active === false
+    ? pfBadge('Nonaktif', 'nonaktif')
+    : pfBadge('Aktif', 'aktif');
+  const alamat = [p.address, p.address2, p.address3]
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean);
+
+  const alamatHtml = alamat.length
+    ? alamat.map(l => esc(l)).join('<br>')
+    : PF_EMPTY;
+
+  return `
+    <section class="pf-section">
+      <h4>Identitas</h4>
+      <dl class="pf-grid">
+        ${pfRow('Kode', esc(p.code || ''))}
+        ${pfRow('Nama', esc(p.name))}
+        ${pfRow('Nama di dokumen', partnerPrintName(p) !== String(p.name || '').trim()
+            ? esc(partnerPrintName(p)) : '')}
+        ${pfRow('Tipe', esc(PARTNER_TYPE_LABEL[p.type] || p.type))}
+        ${pfRow('Status', aktif)}
+      </dl>
+      <div class="pf-actions" style="margin-top:10px;">
+        ${canEdit()
+          ? `<button type="button" class="btn btn-sm btn-primary" id="pfEditPartnerBtn">Edit partner</button>
+             <button type="button" class="btn btn-sm" id="pfOpenLokasiBtn">Atur lokasi pengiriman</button>`
+          : `<span class="pf-note">Akun Anda hanya bisa melihat data partner.</span>`}
+      </div>
+    </section>
+
+    <section class="pf-section">
+      <h4>Kontak</h4>
+      <dl class="pf-grid">
+        ${pfRow('Telepon', p.phone ? esc(p.phone) : '')}
+        ${pfRow('Email', p.email ? esc(p.email) : '')}
+        ${pfRow('Contact person', p.contact_person ? esc(p.contact_person) : '')}
+      </dl>
+    </section>
+
+    <section class="pf-section">
+      <h4>Alamat penagihan (tercetak di Invoice)</h4>
+      <dl class="pf-grid">
+        ${pfRow('Alamat', alamatHtml)}
+      </dl>
+      <p class="pf-note">Alamat kirim yang berbeda diatur di bagian
+        <b>Lokasi pengiriman</b> di bawah (dipakai Delivery Order).</p>
+    </section>
+
+    <section class="pf-section">
+      <h4>Lokasi pengiriman</h4>
+      <div id="pfShipInfo" class="pf-empty">Memuat lokasi…</div>
+    </section>
+  `;
+}
+
+async function fillCardShipAddresses(p) {
+  const box = document.getElementById('pfShipInfo');
+  if (!box) return;
+  try {
+    const rows = await listShipAddresses(p.id);
+    if (!document.getElementById('pfShipInfo')) return;
+    box.className = '';
+    if (!rows || rows.length === 0) {
+      box.innerHTML = '<p class="pf-empty">Belum ada lokasi pengiriman. '
+        + (canEdit() ? 'Klik "Atur lokasi pengiriman" untuk menambah.'
+                     : 'Hanya admin yang bisa menambah lokasi.') + '</p>';
+      return;
+    }
+    box.innerHTML = `
+      <table class="pf-table">
+        <thead><tr><th>Label</th><th>Alamat</th><th>Kontak</th><th>Status</th></tr></thead>
+        <tbody>
+          ${rows.map(a => `<tr>
+            <td>${esc(a.label)}</td>
+            <td>${shipAddrAlamatHtml(a)}</td>
+            <td>${esc(a.contact_person || '—')}${a.phone ? `<div style="font-size:11px;color:#9ca3af;">${esc(a.phone)}</div>` : ''}</td>
+            <td>${shipAddrBadge(a)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    if (!document.getElementById('pfShipInfo')) return;
+    box.className = 'pf-empty';
+    box.textContent = 'Gagal memuat lokasi pengiriman: ' + (err.message || err);
   }
 }

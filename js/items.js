@@ -145,6 +145,99 @@ export async function getItemUsage(id) {
   return data || [];
 }
 
+// ============================================================
+// v11.132 — KEMASAN / SATUAN JUAL BERLIPAT (public.item_packagings)
+// ============================================================
+// Satu item = satu sumber stok & HPP, tetapi boleh dijual dengan beberapa
+// kemasan (mis. Drum 200 L, Jerigen 20 L). Tiap kemasan punya LABEL, NAMA
+// JUAL sendiri, ISI dalam satuan dasar item, dan harga opsional.
+//
+// Semua tulis lewat RPC (SQL/SQL-v11.132-item-kemasan-multi.sql) karena
+// tabelnya hanya diberi GRANT SELECT: RLS items memeriksa ROLE, sedangkan
+// tombol UI memeriksa PERMISSION, jadi tulis langsung bisa ditolak 403.
+// Pola sama dengan set_item_name (v11.55.1) & katalog sales (v11.56).
+function mapPackError(error, fallback = 'Gagal menyimpan kemasan item') {
+  const msg = String(error?.message || '');
+  if (error?.code === 'PGRST202' || /could not find the function|does not exist/i.test(msg)) {
+    return new Error('RPC kemasan item belum ada di database. Jalankan SQL/SQL-v11.132-item-kemasan-multi.sql dulu.');
+  }
+  if (error?.code === '42501' || error?.code === 'PGRST301' || /permission denied|Ditolak:/i.test(msg)) {
+    return new Error('Ditolak database: akun Anda tidak berhak mengubah kemasan item (butuh izin "inventory.item.edit" / role admin+).');
+  }
+  if (error?.code === '23505' || /sudah dipakai|duplicate/i.test(msg)) {
+    return new Error(msg || 'Label kemasan sudah dipakai item ini');
+  }
+  if (/masih besar dari 0|tidak ditemukan|wajib diisi|maksimal/i.test(msg)) {
+    return new Error(msg);
+  }
+  return error instanceof Error ? error : new Error(msg || fallback);
+}
+
+// Daftar kemasan satu item (urut default, sort_order, id).
+export async function listItemPackagings(itemId) {
+  const id = Number(itemId);
+  if (!id) return [];
+  const { data, error } = await supabase.rpc('list_item_packagings', {
+    p_item_id: id
+  });
+  if (error) throw mapPackError(error, 'Gagal memuat kemasan item');
+  return data || [];
+}
+
+// Tambah (id = null) atau ubah satu kemasan.
+// qtyInBase = ISI kemasan dalam satuan dasar item (mis. 20 untuk Jerigen 20 L).
+export async function saveItemPackaging({
+  id = null, itemId, label, sellName = null, qtyInBase,
+  priceIdr = null, priceUsd = null, isDefault = false,
+  isActive = true, sortOrder = 10, note = null
+}) {
+  const cleanLabel = String(label ?? '').trim();
+  if (!cleanLabel) throw new Error('Label kemasan wajib diisi');
+  if (cleanLabel.length > 60) throw new Error('Label kemasan maksimal 60 karakter');
+  const qty = Number(qtyInBase);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Isi kemasan harus lebih besar dari 0');
+  }
+  const item = Number(itemId);
+  if (id == null && !item) throw new Error('Item kemasan tidak dikenal');
+
+  const { data, error } = await supabase.rpc('save_item_packaging', {
+    p_id: id == null ? null : Number(id),
+    p_item_id: item || null,
+    p_label: cleanLabel,
+    p_sell_name: sellName == null || String(sellName).trim() === '' ? null : String(sellName).trim(),
+    p_qty_in_base: qty,
+    p_price_idr: priceIdr == null || priceIdr === '' ? null : Number(priceIdr),
+    p_price_usd: priceUsd == null || priceUsd === '' ? null : Number(priceUsd),
+    p_is_default: !!isDefault,
+    p_is_active: isActive !== false,
+    p_sort_order: Number(sortOrder) || 10,
+    p_note: note == null || String(note).trim() === '' ? null : String(note).trim()
+  });
+  if (error) throw mapPackError(error);
+  return data;
+}
+
+// Aktif / nonaktifkan kemasan (nonaktif = hilang dari pilihan SO baru).
+export async function setItemPackagingActive(id, active) {
+  const { data, error } = await supabase.rpc('set_item_packaging_active', {
+    p_id: Number(id),
+    p_is_active: !!active
+  });
+  if (error) throw mapPackError(error, 'Gagal mengubah status kemasan');
+  return data;
+}
+
+// Hapus permanen satu kemasan (admin+). Dokumen lama aman: SO menyimpan
+// snapshot pack_label/pack_size, stok tetap di level item.
+export async function deleteItemPackaging(id) {
+  const { data, error } = await supabase.rpc('delete_item_packaging', {
+    p_id: Number(id)
+  });
+  if (error) throw mapPackError(error, 'Gagal menghapus kemasan');
+  return data;
+}
+
 // v11.57 — hapus item yang BELUM DIPAKAI lewat RPC `delete_item`.
 // Kenapa RPC, bukan .delete() langsung:
 //   * `.delete()` hanya dijaga RLS `items_delete_admin` (cek ROLE) dan
