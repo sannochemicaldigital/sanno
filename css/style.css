@@ -866,3 +866,139 @@ body.freeze-head .tab-panel .table-wrap > table > tfoot td {
   }
 }
 
+
+/* ---------------------------------------------------------------
+   v11.132 — KARTU PROFIL (drawer kanan) Master Data
+   Dipakai master.html: klik baris Daftar Item / Daftar Partner.
+   Isi kartu dibuat di js/master.js (class .pf-*).
+   --------------------------------------------------------------- */
+.pf-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(17,24,39,.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease;
+  z-index: 9998;
+}
+.pf-backdrop.show { opacity: 1; pointer-events: auto; }
+
+.pf-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 100vh;
+  width: min(600px, 100vw);
+  background: #fff;
+  box-shadow: -8px 0 24px rgba(0,0,0,.18);
+  transform: translateX(102%);
+  transition: transform .22s ease;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+}
+.pf-drawer.open { transform: translateX(0); }
+
+.pf-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid #e5e7eb;
+}
+.pf-kicker {
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #6b7280;
+  font-weight: 700;
+}
+.pf-title { margin: 2px 0; font-size: 16px; }
+.pf-subtitle { font-size: 12px; color: #6b7280; }
+
+.pf-body { padding: 14px 16px 48px; overflow-y: auto; flex: 1 1 auto; }
+
+.pf-section { margin-bottom: 18px; }
+.pf-section h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: #374151;
+}
+
+.pf-grid {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: 5px 10px;
+  font-size: 13px;
+}
+.pf-grid dt { color: #6b7280; }
+.pf-grid dd { margin: 0; color: #111827; font-weight: 600; word-break: break-word; }
+
+.pf-note { font-size: 12px; color: #6b7280; margin: 6px 0 0; }
+
+.pf-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pf-table th,
+.pf-table td {
+  border-bottom: 1px solid #e5e7eb;
+  padding: 6px;
+  text-align: left;
+  vertical-align: top;
+}
+.pf-table th {
+  color: #6b7280;
+  font-weight: 700;
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.pf-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.pf-badge.utama    { background: #dbeafe; color: #1e40af; }
+.pf-badge.aktif    { background: #d1fae5; color: #065f46; }
+.pf-badge.nonaktif { background: #e5e7eb; color: #374151; }
+.pf-badge.warn     { background: #fef3c7; color: #92400e; }
+
+.pf-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+
+.pf-form {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px;
+  background: #f9fafb;
+  margin-top: 10px;
+}
+.pf-form .grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.pf-form .form-row { margin-bottom: 8px; }
+.pf-form input[type=checkbox] { width: auto; }
+.pf-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #374151;
+}
+
+.pf-empty { font-size: 12px; color: #9ca3af; margin: 4px 0; }
+
+/* Baris daftar yang bisa diklik untuk membuka kartu profil. */
+tr.pf-row { cursor: pointer; }
+tr.pf-row:hover { background: #f9fafb; }
+
+@media (max-width: 640px) {
+  .pf-grid { grid-template-columns: 1fr; }
+}
+
+/* Toast harus tampil DI ATAS drawer kartu profil (drawer z-index 9999),
+   kalau tidak, pesan "Kemasan tersimpan" / "Gagal simpan kemasan" tertutup. */
+.pf-drawer.open ~ .toast { z-index: 10001; }
+
+
