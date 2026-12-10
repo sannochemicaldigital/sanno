@@ -59,7 +59,12 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // lokal, jadi PPN 11% selalu dipungut walau SO memakai USD. PPN dihitung dari
 // DPP dalam mata uang SO; rupiahnya disimpan di ppn_amount_idr oleh RPC submit
 // (ppn_amount x kurs transaksi).
-const BUILD = 'v11.125';
+// v11.131 — OPSI TANPA PPN. Form punya select #soPpnMode (ppn | non_ppn).
+// "non_ppn" dikirim sebagai p_is_export = true ke RPC create/edit SO karena
+// SQL-v11.121 membaca sales_orders.is_export untuk menetapkan tarif PPN 0
+// (so_recalc_totals), lalu SQL-v11.122 melewati baris Cr 2-1300 di jurnal DO,
+// dan invoice/piutang ikut ppn_amount = 0. Tidak ada RPC yang diubah.
+const BUILD = 'v11.131';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -79,6 +84,7 @@ const state = {
   lineCount: 0,
   editingId: null,
   ppnRate: 11,
+  ppnMode: 'ppn',           // v11.131 — 'ppn' (normal) | 'non_ppn' (tanpa PPN)
   currency: 'IDR',          // v11.124 — mata uang SO (IDR | USD)
   kursKmk: null,            // v11.124 — kurs KMK (tax_exchange_rates) tgl SO
   kursKmkDate: null,        // v11.124 — tanggal berlaku KMK yang dipakai
@@ -121,6 +127,24 @@ function fmtKurs(n) {
 // Kurs transaksi yang sedang diketik operator (0 = belum diisi).
 function kursTransaksi() {
   return Number(document.getElementById('soKurs')?.value) || 0;
+}
+// ============================================================
+// v11.131 — PERLAKUAN PPN (ppn | non_ppn)
+// ============================================================
+// 'non_ppn' = PPN tidak dipungut (0) → dikirim sebagai p_is_export = true.
+// Default selalu 'ppn' supaya SO normal tetap PPN 11% (regresi IDR/USD aman).
+function modePpn() {
+  const el = document.getElementById('soPpnMode');
+  const v = el ? String(el.value || '').trim() : state.ppnMode;
+  return v === 'non_ppn' ? 'non_ppn' : 'ppn';
+}
+function isNonPpn() { return modePpn() === 'non_ppn'; }
+// Badge daftar SO: menandai transaksi tanpa PPN agar mudah diaudit.
+function nonPpnBadge(so) {
+  if (!so || !so.is_export) return '';
+  return ' <span class="so-badge" style="background:#fef3c7;color:#92400e;'
+    + 'padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;'
+    + 'display:inline-block;margin-left:2px;">TANPA PPN</span>';
 }
 function fmtDate(d) {
   if (!d) return '—';
@@ -381,6 +405,15 @@ function updatePackHint(tr) {
       });
     }
     applyCurrencyUI();
+    // v11.131 — ganti perlakuan PPN → total, info PPN, dan setara rupiah
+    // dihitung ulang. state.ppnMode disimpan untuk pemakaian lain.
+    const ppnSelEl = document.getElementById('soPpnMode');
+    if (ppnSelEl) {
+      ppnSelEl.addEventListener('change', () => {
+        state.ppnMode = modePpn();
+        recalcTotals();
+      });
+    }
     // v11.93.1 — ganti lokasi kirim: catatan alamat + pratinjau ikut berubah.
     // Dipasang dengan penjaga supaya halaman lama (cache) tidak ikut rusak.
     const shipSelEl = document.getElementById('soShipAddr');
@@ -1240,17 +1273,20 @@ function recalcTotals() {
   });
 
   // v11.124 — semua angka dihitung dalam mata uang SO (IDR atau USD).
-  // v11.125 — PPN SELALU dipungut (tidak ada ekspor): DPP & PPN dalam mata uang
-  // SO, sedangkan nilai rupiahnya (ppn_amount_idr) dihitung RPC submit dengan
-  // kurs transaksi.
+  // v11.131 — perlakuan PPN mengikuti select #soPpnMode:
+  //   ppn      -> PPN = DPP x tarif (perilaku v11.125, regresi aman)
+  //   non_ppn  -> PPN = 0, grand total = DPP
+  // Nilai rupiah yang disimpan tetap dihitung RPC submit dengan kurs transaksi.
   const cur = state.currency;
   const ppnRate = state.ppnRate;
-  const ppn = total * ppnRate / 100;
+  const nonPpn = isNonPpn();
+  const ppn = nonPpn ? 0 : total * ppnRate / 100;
   const grand = total + ppn;
 
   document.getElementById('totalAmount').textContent = fmtCur(total, cur);
-  document.getElementById('ppnInfo').innerHTML =
-    `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`;
+  document.getElementById('ppnInfo').innerHTML = nonPpn
+    ? `Tanpa PPN (non-PPN) · Grand Total: <b>${fmtCur(grand, cur)}</b>`
+    : `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`;
 
   // Setara rupiah = info bantu untuk operator (bukan nilai yang disimpan;
   // nilai rupiah yang tersimpan dihitung RPC dengan kurs SO).
@@ -1260,7 +1296,9 @@ function recalcTotals() {
       const kurs = kursTransaksi() || state.kursKmk || 0;
       idrEl.style.display = '';
       idrEl.innerHTML = kurs > 0
-        ? `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(grand * kurs)}`
+        ? (nonPpn
+          ? `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · grand total ${fmt(grand * kurs)} (tanpa PPN)`
+          : `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(grand * kurs)}`)
         : 'Isi kurs transaksi untuk melihat setara rupiah.';
     } else {
       idrEl.style.display = 'none';
@@ -1301,7 +1339,10 @@ function resetForm() {
   if (shipNote) shipNote.textContent = '';
 
   // v11.125 — kembalikan ke IDR (kurs dinonaktifkan lagi).
-  // form.reset() sudah memilih opsi pertama (IDR).
+  // v11.131 — perlakuan PPN kembali ke "Kena PPN (normal)".
+  // form.reset() sudah memilih opsi pertama (IDR & PPN normal).
+  const ppnSelReset = document.getElementById('soPpnMode');
+  if (ppnSelReset) ppnSelReset.value = 'ppn';
   applyCurrencyUI({ resetKurs: true });
 
   addLine();
@@ -1362,16 +1403,24 @@ async function onSubmit(e) {
       }
     }
 
+    // v11.131 — konfirmasi sekali agar "Tanpa PPN" tidak terpilih tanpa sadar.
+    // PPN 0 ikut terbawa ke invoice, jurnal DO, dan piutang (RPC submit).
+    if (isNonPpn() && !confirm('SO ini disimpan TANPA PPN: PPN tidak dipungut pada SO, invoice, maupun jurnal transaksi ini. Lanjutkan?')) {
+      return;
+    }
+
     const payload = {
       so_date: f.so_date.value,
       partner_id: Number(f.partner_id.value),
       description: f.description.value.trim() || null,
       payment_terms_days: Number(f.payment_terms_days.value) || 30,
-      // v11.124 — mata uang SO. v11.125 — tidak ada ekspor: is_export selalu
-      // false (penjualan lokal) supaya PPN tetap dipungut atas SO USD.
+      // v11.124 — mata uang SO.
+      // v11.131 — is_export = true berarti TANPA PPN (bukan ekspor lagi).
+      // Flag ini dibaca so_recalc_totals saat submit → ppn_amount 0, dan
+      // mark_do_delivered melewati baris Cr 2-1300.
       currency: state.currency,
       exchange_rate: isUsdMode() ? kursTransaksi() : 1,
-      is_export: false,
+      is_export: isNonPpn(),
       lines
     };
 
@@ -1455,7 +1504,7 @@ async function renderSOList() {
         <div class="journal-list-item">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
-              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}<br>
+              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${nonPpnBadge(so)}<br>
               <span style="font-size:13px;">${esc(so.partners?.name || '')}</span><br>
               <span style="font-size:11px;color:#6b7280;">
                 Jatuh tempo: ${terms} hari · Due: ${fmtDate(dueDate)}
@@ -1524,9 +1573,13 @@ async function onEdit(soId) {
 
     // v11.124 — mata uang & kurs yang tersimpan pada draft.
     // SO lama (sebelum SQL-v11.120) tidak punya kolom ini → dianggap IDR.
-    // v11.125 — is_export tidak lagi dipakai (selalu false / penjualan lokal).
+    // v11.131 — perlakuan PPN tersimpan di sales_orders.is_export
+    // (true = tanpa PPN). Dipasang SEBELUM syncCurrencyUI karena fungsi itu
+    // memanggil recalcTotals().
     const curSelEdit = document.getElementById('soCurrency');
     if (curSelEdit) curSelEdit.value = String(so.currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
+    const ppnSelEdit = document.getElementById('soPpnMode');
+    if (ppnSelEdit) ppnSelEdit.value = so.is_export ? 'non_ppn' : 'ppn';
     const kursSelEdit = document.getElementById('soKurs');
     // Kurs diisi SEBELUM syncCurrencyUI supaya kurs tersimpan tidak ditimpa KMK
     // (kurs SO lama boleh berbeda dari KMK — lihat peringatan di form).

@@ -55,6 +55,12 @@ function curBadge(so) {
   // v11.125 — badge EKSPOR dihapus: semua penjualan lokal, PPN tetap dipungut.
   return ` <span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">USD</span>`;
 }
+// v11.131 — badge untuk SO tanpa PPN (sales_orders.is_export dipakai kembali
+// sebagai penanda "tanpa PPN"; berlaku untuk IDR maupun USD).
+function nonPpnBadge(so) {
+  if (!so?.is_export) return '';
+  return ` <span style="background:#fef3c7;color:#92400e;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">TANPA PPN</span>`;
+}
 // Baris kecil "kurs + setara rupiah" untuk SO valas.
 // grand_total_idr = 0 (data lama) → hitung sendiri grand_total × kurs.
 function idrEquiv(so) {
@@ -269,7 +275,7 @@ async function renderList() {
         <div class="journal-list-item" data-so-id="${so.id}">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
-              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${curBadge(so)}<br>
+              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${curBadge(so)}${nonPpnBadge(so)}<br>
               <span style="font-size:13px;">${esc(so.partners?.name || '')} · ${esc(so.profiles?.full_name || so.profiles?.email || '')}</span>
             </div>
             <div style="text-align:right;font-size:13px;">
@@ -372,6 +378,16 @@ function renderDetailPanel(panel, lines, so = {}) {
         ✓ Semua harga sesuai price list.
       </div>`);
 
+  // v11.131 — SO tanpa PPN: approver WAJIB melihat ini sebelum menyetujui,
+  // karena jurnal DO tidak akan membentuk baris PPN (akun 2-1300).
+  const nonPpnBanner = so.is_export
+    ? `<div style="background:#fef3c7;color:#92400e;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.6;">
+        <b>TANPA PPN (non-PPN)</b> — PPN tidak dipungut pada SO ini. Jurnal DO tidak
+        membentuk baris PPN (2-1300) dan invoice dicetak tanpa baris PPN.
+        Grand total <b>${money(so.grand_total)}</b>${cur === 'USD' ? ` (setara ${fmt(idrEquiv(so))})` : ''}.
+      </div>`
+    : '';
+
   const rows = lines.map(l => {
     const plPrice = l.price_list_price != null ? money(l.price_list_price) : '—';
     const plEff   = l.price_list_effective_price != null ? money(l.price_list_effective_price) : '—';
@@ -421,15 +437,20 @@ function renderDetailPanel(panel, lines, so = {}) {
   }).join('');
 
   panel.innerHTML = `
+    ${nonPpnBanner}
     ${cur === 'USD' ? `
     <div style="background:#eef2ff;color:#312e81;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.7;">
       <b>Mata uang: USD</b>
       · Kurs transaksi <b>${fmtKurs(so.exchange_rate)}</b><br>
       Penjualan ${money(so.total_amount)}
-      · ${ppnLabel(so)} ${money(so.ppn_amount)} (setara ${fmt(ppnIdr(so))})
+      ${so.is_export
+        ? '· Tanpa PPN (non-PPN)'
+        : `· ${ppnLabel(so)} ${money(so.ppn_amount)} (setara ${fmt(ppnIdr(so))})`}
       · Grand total <b>${money(so.grand_total)}</b>
       · Setara rupiah <b>${fmt(idrEquiv(so))}</b>
-      <div style="font-size:11px;color:#4338ca;">Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).</div>
+      <div style="font-size:11px;color:#4338ca;">${so.is_export
+        ? 'Harga di bawah ini dalam USD. SO ini TANPA PPN: jurnal DO hanya mencatat piutang & pendapatan pada kurs di atas, tanpa baris PPN 2-1300.'
+        : 'Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).'}</div>
     </div>` : ''}
     ${warningBanner}
     <div style="overflow-x:auto;">
@@ -458,11 +479,17 @@ async function onApprove(soId) {
   if (!perms.approve) { toast('Tidak ada akses approve', true); return; }
   // v11.124 — SO valas: approver harus sadar kurs yang dipakai jurnal.
   const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
+  // v11.131 — SO tanpa PPN diberi catatan tambahan di dialog approval.
+  const catatanNonPpn = so.is_export
+    ? '\n\nSO ini TANPA PPN: PPN tidak dipungut dan jurnal DO tidak membentuk baris PPN (2-1300).'
+    : '';
   const msg = soCur(so) === 'USD'
     ? `Approve ${soLabel(so)}?\n\nTotal ${fmtCur(so.grand_total, 'USD')} = ${fmt(idrEquiv(so))}`
-      + `\n${ppnLabel(so)} = ${fmtCur(so.ppn_amount, 'USD')} (setara ${fmt(ppnIdr(so))})`
-      + '\n\nJurnal DO akan dinilai rupiah (base) memakai kurs ini.'
-    : 'Approve SO ini?';
+      + (so.is_export
+        ? '\nTanpa PPN (non-PPN)'
+        : `\n${ppnLabel(so)} = ${fmtCur(so.ppn_amount, 'USD')} (setara ${fmt(ppnIdr(so))})`)
+      + '\n\nJurnal DO akan dinilai rupiah (base) memakai kurs ini.' + catatanNonPpn
+    : ('Approve SO ini?' + catatanNonPpn);
   if (!confirm(msg)) return;
   try {
     const newStatus = await approveSO(soId);
