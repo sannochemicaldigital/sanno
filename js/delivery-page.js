@@ -7,6 +7,15 @@ import { hasPermission } from './permissions.js';
 import { markDelivered, cancelDO, updateDODate } from './delivery.js';
 import { supabase } from './supabase-client.js';
 
+// v11.136 — CATATAN DO (delivery_orders.note_do).
+// Tombol "📝 Catatan" untuk gudang/finance/supervisor/admin+ (izin
+// delivery.note). Catatan disimpan lewat RPC set_do_note dan tercetak di
+// Delivery Order. Kolom lama delivery_orders.notes tetap log internal
+// (cancel / void SO / alasan ubah tanggal) dan TIDAK ditimpa dari UI ini.
+const BUILD = 'v11.136';
+document.body.dataset.build = BUILD;
+console.log('[delivery-page] build', BUILD);
+
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -66,6 +75,7 @@ const state = {
   canReissue: false,
   canEditName: false,        // v7.F4b
   canEditDate: false,        // v11.85 — ubah tanggal kirim
+  canNote: false,            // v11.136 — tulis catatan DO (delivery.note)
   filterStatus: '',
   onlyActive: false,
   search: '',
@@ -89,6 +99,7 @@ const state = {
   state.canReissue  = state.canDeliver;
   state.canEditName = await hasPermission('delivery.edit_display_name');   // v7.F4b
   state.canEditDate = await hasPermission('delivery.edit_date');           // v11.85
+  state.canNote     = await hasPermission('delivery.note');                // v11.136
 
   await bindFilters();
   await renderList();
@@ -185,6 +196,14 @@ function renderCard(d) {
                           data-invoice="${d.so_id}">🧾 Invoice</button>`);
   }
 
+  // v11.136 — Catatan DO (gudang/finance/supervisor/admin+), boleh diisi
+  // selama DO belum cancelled (issued / delivered / expired).
+  if (state.canNote && d.status !== 'cancelled') {
+    buttons.push(`<button class="btn btn-secondary" style="padding:6px 12px;font-size:12px;background:#ede9fe;color:#5b21b6;"
+                          title="Tulis catatan yang tercetak di DO"
+                          data-note="${d.id}">📝 Catatan</button>`);
+  }
+
   // Issued aktif
   if (d.status === 'issued') {
     if (state.canDeliver) {
@@ -271,6 +290,10 @@ function bindCardActions(wrap) {
   // v11.85 — Ubah tanggal kirim
   wrap.querySelectorAll('[data-edit-date]').forEach(btn => {
     btn.addEventListener('click', () => onEditDate(Number(btn.dataset.editDate)));
+  });
+  // v11.136 — Catatan DO
+  wrap.querySelectorAll('[data-note]').forEach(btn => {
+    btn.addEventListener('click', () => onNote(Number(btn.dataset.note)));
   });
 }
 
@@ -439,4 +462,98 @@ async function onEditDate(doId) {
   } catch (err) {
     toast('Gagal: ' + (err.message || err), true);
   }
+}
+
+// ============================================================
+// v11.136 — CATATAN DO (delivery_orders.note_do)
+// Disimpan lewat RPC set_do_note (guard izin delivery.note + audit).
+// Editor tampil inline di dalam kartu DO, tidak memakai modal.
+// ============================================================
+const NOTE_MAX = 1000;
+
+async function onNote(doId) {
+  if (!state.canNote) { toast('Tidak ada akses menulis catatan DO', true); return; }
+  if (!doId) return;
+
+  const card = document.querySelector(`[data-do-card="${doId}"]`);
+  if (!card) return;
+
+  // Sudah terbuka -> fokuskan saja.
+  const opened = card.querySelector('[data-note-editor]');
+  if (opened) {
+    const ta = opened.querySelector('textarea');
+    if (ta) ta.focus();
+    return;
+  }
+
+  const d = state.list.find(x => Number(x.id) === Number(doId));
+
+  let current = '';
+  try {
+    const { data, error } = await supabase
+      .from('delivery_orders')
+      .select('note_do')
+      .eq('id', doId)
+      .single();
+    if (error) throw error;
+    current = (data && data.note_do) ? data.note_do : '';
+  } catch (err) {
+    toast('Gagal memuat catatan: ' + (err.message || err), true);
+    return;
+  }
+
+  const box = document.createElement('div');
+  box.setAttribute('data-note-editor', '1');
+  box.style.cssText = 'margin-top:8px;padding:8px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px;';
+  box.innerHTML = `
+    <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">
+      Catatan DO${d ? ' — ' + esc(d.do_no) : ''}
+      <span style="font-weight:400;color:#6b7280;">(tercetak di DO, maks ${NOTE_MAX} karakter)</span>
+    </label>
+    <textarea class="input" rows="3" maxlength="${NOTE_MAX}"
+              style="width:100%;box-sizing:border-box;font-size:13px;resize:vertical;"
+              placeholder="mis. Kirim Selasa pagi. Drum dimuat terakhir."></textarea>
+    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center;">
+      <button type="button" class="btn btn-primary" style="padding:6px 12px;font-size:12px;" data-note-save>Simpan Catatan</button>
+      <button type="button" class="btn btn-secondary" style="padding:6px 12px;font-size:12px;" data-note-cancel>Batal</button>
+      <span style="font-size:11px;color:#6b7280;" data-note-hint></span>
+    </div>`;
+  card.appendChild(box);
+
+  const ta   = box.querySelector('textarea');
+  const hint = box.querySelector('[data-note-hint]');
+  const btnSave = box.querySelector('[data-note-save]');
+
+  ta.value = current;
+  const updHint = () => { hint.textContent = `${ta.value.length}/${NOTE_MAX}`; };
+  ta.addEventListener('input', updHint);
+  updHint();
+  ta.focus();
+
+  box.querySelector('[data-note-cancel]').addEventListener('click', () => box.remove());
+
+  btnSave.addEventListener('click', async () => {
+    const teks = ta.value.trim();
+    btnSave.disabled = true;
+    const labelAsli = btnSave.textContent;
+    btnSave.textContent = 'Menyimpan...';
+    try {
+      const { data, error } = await supabase.rpc('set_do_note', {
+        p_do_id: doId,
+        p_note: teks ? teks : null
+      });
+      if (error) throw error;
+      if (data && data.changed === false) toast('Catatan tidak berubah');
+      else toast('✓ Catatan DO disimpan');
+      await renderList();
+    } catch (err) {
+      btnSave.disabled = false;
+      btnSave.textContent = labelAsli;
+      const msg = String((err && err.message) || err);
+      const saran = /could not find the function|schema cache|does not exist/i.test(msg)
+        ? ' — jalankan SQL/SQL-v11.136-note-do-invoice.sql'
+        : '';
+      toast('Gagal: ' + msg + saran, true);
+    }
+  });
 }

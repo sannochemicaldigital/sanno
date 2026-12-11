@@ -9,7 +9,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.112.1';
+const BUILD = 'v11.136';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -23,7 +23,9 @@ console.info('[piutang-page] build ' + BUILD +
   ' · v11.111: invoice SO ikut ledger piutang (source/so_id) -> tombol Bayar' +
   ' di tab Invoice Baru, status/sisa live dari ledger, badge SO di Invoice Lama' +
   ' · v11.112.1: kolom "No. Urut SO" di tab Invoice Baru (nomor DO lama memakai' +
-  ' counter terpisah do_seq — generator DO baru sudah sepadan, SQL-v11.112)');
+  ' counter terpisah do_seq — generator DO baru sudah sepadan, SQL-v11.112)' +
+  ' · v11.136: tombol "📝 Catatan" di tab Invoice Baru (izin invoice.note,' +
+  ' RPC set_invoice_note — tercetak di blok Catatan invoice)');
 
 
 // ============================================================
@@ -123,6 +125,7 @@ const state = {
   canViewJournal: false,
   // v11.108.1 — tab "Invoice Baru" (invoice penjualan dari SO/DO)
   canViewSoInvoice: false,
+  canNoteInvoice: false,      // v11.136 — tulis catatan invoice (invoice.note)
   soFilters: { search: '', status: '', from: '', to: '' },
   payFilters: { search: '', from: '', to: '' },
   payInvoicesCache: [],
@@ -1371,6 +1374,11 @@ function renderSoInvoices(rows) {
           ? `<button type="button" class="btn btn-primary" style="padding:4px 10px;font-size:12px;margin-right:4px;"
                      data-pay-hist="${r.hist_id}">💰 Bayar</button>`
           : ''}
+        ${(state.canNoteInvoice && r.so_id && String(r.status || '').toLowerCase() !== 'void')
+          ? `<button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;margin-right:4px;background:#ede9fe;color:#5b21b6;"
+                     title="Tulis catatan yang tercetak di blok Catatan invoice"
+                     data-note-so="${r.so_id}">📝 Catatan</button>`
+          : ''}
         <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;"
                 data-print-so="${r.so_id}">🖨 Cetak</button>
       </td>
@@ -1391,6 +1399,108 @@ function renderSoInvoices(rows) {
       if (!soId) return;
       window.open(`./invoice-print.html?id=${soId}`, '_blank');
     });
+  });
+
+  // v11.136 — catatan invoice (RPC set_invoice_note)
+  tbody.querySelectorAll('[data-note-so]').forEach(btn => {
+    btn.addEventListener('click', () => openInvoiceNote(btn));
+  });
+}
+
+// ============================================================
+// v11.136 — CATATAN INVOICE (sales_orders.invoice_note)
+// Editor tampil sebagai baris <tr> tepat di bawah baris invoice yang diklik
+// (tidak memakai modal). Disimpan lewat RPC set_invoice_note:
+//   * guard izin invoice.note (gudang/finance/supervisor/admin+/superadmin)
+//   * hanya SO approved/delivered/posted
+//   * mirror ke sales_invoices.note bila baris invoice sudah ada
+// ============================================================
+const INVOICE_NOTE_MAX = 1000;
+
+async function openInvoiceNote(btn) {
+  if (!state.canNoteInvoice) { toast('Tidak ada akses menulis catatan invoice', true); return; }
+
+  const soId = Number(btn.dataset.noteSo);
+  if (!soId) return;
+
+  const tr = btn.closest('tr');
+  if (!tr) return;
+
+  const next = tr.nextElementSibling;
+  if (next && next.hasAttribute('data-note-row')) {
+    const ta = next.querySelector('textarea');
+    if (ta) ta.focus();
+    return;
+  }
+
+  let current = '';
+  try {
+    const { data, error } = await supabase
+      .from('sales_orders')
+      .select('invoice_note')
+      .eq('id', soId)
+      .single();
+    if (error) throw error;
+    current = (data && data.invoice_note) ? data.invoice_note : '';
+  } catch (err) {
+    toast('Gagal memuat catatan: ' + (err.message || err), true);
+    return;
+  }
+
+  const row = document.createElement('tr');
+  row.setAttribute('data-note-row', '1');
+  row.innerHTML = `
+    <td colspan="${SO_COLSPAN}" data-label="Catatan" style="background:#f5f3ff;border-top:none;">
+      <label style="display:block;font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">
+        Catatan Invoice
+        <span style="font-weight:400;color:#6b7280;">(tercetak di blok "Catatan" invoice, maks ${INVOICE_NOTE_MAX} karakter — kosongkan untuk menghapus)</span>
+      </label>
+      <textarea class="input" rows="3" maxlength="${INVOICE_NOTE_MAX}"
+                style="width:100%;box-sizing:border-box;font-size:13px;resize:vertical;"
+                placeholder="mis. Pembayaran via transfer BCA a.n. PT Sanno."></textarea>
+      <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="btn btn-primary" style="padding:5px 12px;font-size:12px;" data-note-save>Simpan Catatan</button>
+        <button type="button" class="btn btn-secondary" style="padding:5px 12px;font-size:12px;" data-note-cancel>Batal</button>
+        <span style="font-size:11px;color:#6b7280;" data-note-hint></span>
+      </div>
+    </td>`;
+  tr.after(row);
+
+  const ta      = row.querySelector('textarea');
+  const hint    = row.querySelector('[data-note-hint]');
+  const btnSave = row.querySelector('[data-note-save]');
+
+  ta.value = current;
+  const updHint = () => { hint.textContent = `${ta.value.length}/${INVOICE_NOTE_MAX}`; };
+  ta.addEventListener('input', updHint);
+  updHint();
+  ta.focus();
+
+  row.querySelector('[data-note-cancel]').addEventListener('click', () => row.remove());
+
+  btnSave.addEventListener('click', async () => {
+    const teks = ta.value.trim();
+    const labelAsli = btnSave.textContent;
+    btnSave.disabled = true;
+    btnSave.textContent = 'Menyimpan...';
+    try {
+      const { data, error } = await supabase.rpc('set_invoice_note', {
+        p_so_id: soId,
+        p_note: teks ? teks : null
+      });
+      if (error) throw error;
+      if (data && data.changed === false) toast('Catatan tidak berubah');
+      else toast('✓ Catatan invoice disimpan');
+      await loadSoInvoices();
+    } catch (err) {
+      btnSave.disabled = false;
+      btnSave.textContent = labelAsli;
+      const msg = String((err && err.message) || err);
+      const saran = /could not find the function|schema cache|does not exist/i.test(msg)
+        ? ' — jalankan SQL/SQL-v11.136-note-do-invoice.sql'
+        : '';
+      toast('Gagal: ' + msg + saran, true);
+    }
   });
 }
 
@@ -1477,6 +1587,8 @@ async function exportSoInvoices() {
   // historical.view (izin tab Invoice lama) walau role tsb belum diberi
   // finance.piutang.view (key itu hanya dipakai kartu piutang dashboard).
   state.canViewSoInvoice = await hasAnyPermission(['finance.piutang.view', 'historical.view']);
+  // v11.136 — tombol "📝 Catatan" di tab Invoice Baru (RPC set_invoice_note).
+  state.canNoteInvoice   = await hasPermission('invoice.note');
 
   const tabPerms = {
     invoice:      state.canViewInvoice,
