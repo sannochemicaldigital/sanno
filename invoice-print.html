@@ -135,6 +135,36 @@
     .items-table tfoot td.value { text-align: right; font-variant-numeric: tabular-nums; }
     .items-table tfoot tr.grand td { background: #eff6ff; font-size: 14px; color: #1e40af; }
 
+    /* v11.137 — blok "Perhitungan PPN" untuk invoice dengan harga jual yang
+       SUDAH termasuk PPN (sales_orders.ppn_included). Isinya murni
+       administrasi pajak: DPP, PPN, dan grand total (DPP + PPN) yang nilainya
+       dijamin persis sama dengan GRAND TOTAL tabel item di atasnya. */
+    .ppn-calc-invoice {
+      margin-top: 10px;
+      border: 1px solid #bfdbfe;
+      border-radius: 6px;
+      overflow: hidden;
+      page-break-inside: avoid;
+    }
+    .ppn-calc-invoice .ppn-calc-title {
+      background: #eff6ff; color: #1e40af;
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      padding: 6px 10px;
+    }
+    .ppn-calc-invoice table { width: 100%; border-collapse: collapse; }
+    .ppn-calc-invoice td {
+      padding: 5px 10px; font-size: 11px; color: #374151;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .ppn-calc-invoice td.num {
+      text-align: right; font-variant-numeric: tabular-nums;
+      white-space: nowrap; width: 40%;
+    }
+    .ppn-calc-invoice tr.total td {
+      border-bottom: none; font-weight: 700; color: #1e40af;
+      background: #f8fbff;
+    }
+
     .payment-section {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -242,7 +272,12 @@
     // v11.131  — SO tanpa PPN (sales_orders.is_export = true): baris PPN tidak
     //            dicetak, diganti keterangan "Tidak dipungut". Invoice normal
     //            (IDR maupun USD) TIDAK berubah.
-    const BUILD = 'v11.131';
+    // v11.137  — SO harga SUDAH termasuk PPN (sales_orders.ppn_included = true):
+    //            blok "Perhitungan PPN" menampilkan DPP, PPN 11%, dan grand
+    //            total yang sama dengan nilai tagihan; label DPP dibentuk dari
+    //            ppnRate (tanpa "111%" hardcode). Invoice normal/non-PPN tidak
+    //            berubah.
+    const BUILD = 'v11.137';
     document.body.dataset.build = BUILD;
     console.log('[invoice-print] build', BUILD);
 
@@ -486,8 +521,16 @@
       // v11.126 — sales_orders TIDAK punya kolom ppn_rate, sehingga
       // Number(so.ppn_rate || 0) selalu 0 dan label tarif hilang. Tarif
       // diturunkan dari nominal tersimpan (tidak mengubah angka apa pun).
-      const derivedPpnRate = (totalAmount > 0 && ppnAmount > 0)
-        ? Math.round((ppnAmount / totalAmount) * 10000) / 100
+      // v11.137 — dasar tarif = DPP (grand total - PPN), bukan total_amount.
+      // Untuk invoice normal hasilnya sama; untuk harga include PPN
+      // (ppn_included) total_amount sudah termasuk PPN sehingga tanpa
+      // perbaikan ini label tarif akan tercetak 9,91%.
+      const isIncludePpn = !!so.ppn_included;
+      const dppPajak = isIncludePpn
+        ? Math.round((grandTotal - ppnAmount) * 100) / 100
+        : totalAmount;
+      const derivedPpnRate = (dppPajak > 0 && ppnAmount > 0)
+        ? Math.round((ppnAmount / dppPajak) * 10000) / 100
         : 0;
       const ppnRate = Number(so.ppn_rate || 0) || derivedPpnRate;
 
@@ -627,7 +670,12 @@
             ${itemsHtml || '<tr><td colspan="7" style="text-align:center;color:#9ca3af;">Tidak ada item</td></tr>'}
           </tbody>
           <tfoot>
-            <tr>
+            <!-- v11.137 — harga jual SUDAH termasuk PPN: tabel hanya berisi
+                 subtotal baris lalu GRAND TOTAL (nilai yang dibayar customer).
+                 Rincian pajak dicetak di blok "Perhitungan PPN" di bawah tabel. -->
+            ${isIncludePpn
+              ? ''
+              : `<tr>
               <td colspan="6" class="label">Total</td>
               <td class="value">${money(totalAmount)}</td>
             </tr>
@@ -642,13 +690,37 @@
               <td colspan="6" class="label">PPN</td>
               <td class="value" style="font-size:11px;">Tidak dipungut</td>
             </tr>`
-              : ''}
+              : ''}`}
             <tr class="grand">
               <td colspan="6" class="label">GRAND TOTAL</td>
               <td class="value">${money(grandTotal)}</td>
             </tr>
           </tfoot>
         </table>
+
+        ${isIncludePpn
+          ? `<div class="ppn-calc-invoice">
+          <div class="ppn-calc-title">Perhitungan PPN (harga jual sudah termasuk PPN)</div>
+          <table>
+            <tbody>
+              <tr>
+                <td>Dasar Pengenaan Pajak (DPP)${ppnRate > 0
+                  ? ` = grand total / (1 + ${fmtQty(ppnRate)}%)`
+                  : ''}</td>
+                <td class="num">${money(dppPajak)}</td>
+              </tr>
+              <tr>
+                <td>PPN ${fmtQty(ppnRate)}% = ${fmtQty(ppnRate)}% &times; DPP</td>
+                <td class="num">${money(ppnAmount)}</td>
+              </tr>
+              <tr class="total">
+                <td>Grand Total (DPP + PPN)</td>
+                <td class="num">${money(Math.round((dppPajak + ppnAmount) * 100) / 100)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>`
+          : ''}
 
         <div class="payment-section">
           <div class="payment-block">

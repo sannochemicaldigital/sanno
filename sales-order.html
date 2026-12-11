@@ -96,16 +96,24 @@
                "Tanpa PPN" mengirim p_is_export = true ke RPC create/edit SO.
                Flag sales_orders.is_export sudah dibaca oleh so_recalc_totals
                (PPN 0) dan mark_do_delivered (baris Cr 2-1300 dilewati kalau
-               PPN 0), sehingga SO, invoice, dan jurnal konsisten tanpa PPN. -->
+               PPN 0), sehingga SO, invoice, dan jurnal konsisten tanpa PPN.
+               v11.137 — OPSI KETIGA "harga sudah termasuk PPN" (include_ppn):
+               harga satuan x qty = nilai yang dibayar customer; PPN & DPP
+               dihitung DI DALAM harga dan disimpan di sales_orders.ppn_included
+               lewat RPC set_so_ppn_included setelah draft tersimpan. -->
           <div class="form-row">
             <label for="soPpnMode">Perlakuan PPN</label>
             <select name="ppn_mode" id="soPpnMode">
               <option value="ppn" selected>Kena PPN (normal)</option>
+              <option value="include_ppn">Harga sudah termasuk PPN</option>
               <option value="non_ppn">Tanpa PPN (non-PPN)</option>
             </select>
             <div id="soPpnNote" style="font-size:11px;color:#6b7280;line-height:1.5;">
+              <b>Kena PPN</b>: harga jual = DPP, PPN 11% ditambahkan di bawahnya.<br>
+              <b>Harga sudah termasuk PPN</b>: harga jual × qty = <b>grand total</b> yang
+              dibayar customer; DPP &amp; PPN 11% dihitung di dalam harga
+              (lihat blok <i>Perhitungan PPN</i> di bawah).<br>
               Pilih <b>Tanpa PPN</b> hanya untuk transaksi yang memang tidak dipungut PPN.
-              PPN tidak akan muncul di SO, invoice, maupun jurnal transaksi ini.
             </div>
           </div>
           <div id="kursHint" style="grid-column:1/-1;display:none;font-size:12px;padding:6px 8px;border-radius:4px;"></div>
@@ -196,6 +204,39 @@
           <div id="ppnInfo" style="font-size:13px;color:#6b7280;"></div>
           <!-- v11.124 — nilai setara rupiah untuk SO valas (total × kurs). -->
           <div id="totalIdrInfo" style="font-size:12px;color:#6b7280;display:none;"></div>
+        </div>
+
+        <!-- v11.137 — BLOK "PERHITUNGAN PPN" (hanya tampil saat Perlakuan PPN =
+             "Harga sudah termasuk PPN"). Angka di sini hanya untuk administrasi
+             pajak: DPP = grand total / (1 + tarif PPN), PPN = grand total - DPP,
+             dan Grand Total (DPP + PPN) dijamin PERSIS sama dengan grand total
+             yang dibayar customer. Disimpan oleh so_recalc_totals() saat submit. -->
+        <div id="ppnCalcBox" class="so-ppn-calc" style="display:none;">
+          <div class="so-ppn-calc-head">Perhitungan PPN (harga sudah termasuk PPN)</div>
+          <div class="so-ppn-calc-body">
+            <div class="so-ppn-calc-row">
+              <span>Nilai dibayar customer (grand total)</span>
+              <span id="ppnCalcGrand">—</span>
+            </div>
+            <div class="so-ppn-calc-row">
+              <span id="ppnCalcDppLabel">Dasar Pengenaan Pajak (DPP) = grand total / (1 + tarif PPN)</span>
+              <span id="ppnCalcDpp">—</span>
+            </div>
+            <div class="so-ppn-calc-row">
+              <span id="ppnCalcPpnLabel">PPN 11% = 11% × DPP</span>
+              <span id="ppnCalcPpn">—</span>
+            </div>
+            <div class="so-ppn-calc-row total">
+              <span>Grand Total (DPP + PPN)</span>
+              <span id="ppnCalcTotal">—</span>
+            </div>
+            <div class="so-ppn-calc-note">
+              Angka ini yang dipakai sebagai PPN Keluaran di jurnal &amp; invoice.
+              Selisih pembulatan 1 sen ditampung di nilai PPN supaya
+              DPP + PPN = grand total.
+            </div>
+            <div class="so-ppn-calc-note" id="ppnCalcIdrNote" style="display:none;"></div>
+          </div>
         </div>
 
         <div class="form-actions">
@@ -356,6 +397,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.135"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.137"></script>
 </body>
 </html>
