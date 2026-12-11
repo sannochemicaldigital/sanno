@@ -420,7 +420,7 @@ function partnerAddressBlock(partner) {
         const { data: doData, error: doErr } = await supabase
           .from('delivery_orders')
           .select(`
-            id, do_no, do_date, status, notes, so_id,
+            id, do_no, do_date, status, notes, note_do, so_id,
             sales_orders!inner(
               id, so_no, so_date, partner_id, description,
               partners!inner(*)
@@ -507,6 +507,11 @@ function partnerAddressBlock(partner) {
           </div>`
           : '';
 
+        // v11.136 — catatan yang dicetak: kolom baru note_do. DO lama (sebelum
+        // v11.136) menyimpan catatan di notes yang bercampur log internal
+        // ("| Cancel:", "| Void SO:"), jadi note_do dipakai lebih dulu.
+        const doNote = String(doData.note_do || doData.notes || '').trim();
+
         paper.innerHTML = `
           <div class="company-header">
             <div class="company-left">
@@ -544,7 +549,7 @@ function partnerAddressBlock(partner) {
                 No. SO: ${esc(so.so_no)}<br>
                 Tanggal SO: ${fmtDate(so.so_date)}
                 ${so.description ? '<br>Catatan SO: ' + esc(so.description) : ''}
-                ${doData.notes ? '<br>Catatan DO: ' + esc(doData.notes) : ''}
+                ${doNote ? '<br>Catatan DO: ' + escLines(doNote) : ''}
               </div>
             </div>
           </div>

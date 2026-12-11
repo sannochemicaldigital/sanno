@@ -465,6 +465,12 @@
       const company = currentCompany;
       const partner = so.partners;
 
+      // v11.136 — catatan invoice (sales_orders.invoice_note, diisi finance/
+      // gudang/supervisor/admin+ lewat RPC set_invoice_note) dan catatan SO
+      // (sales_orders.description) dicetak di blok "Catatan" bila ada.
+      const invoiceNote = String(so.invoice_note || '').trim();
+      const soNote = String(so.description || '').trim();
+
       const totalAmount = Number(so.total_amount);
       const ppnAmount = Number(so.ppn_amount);
       const grandTotal = Number(so.grand_total);
@@ -664,6 +670,8 @@
               ${doRef ? `dengan nomor <b>${esc(doRef.do_no)}</b>` : ''}.
               Pembayaran dianggap sah setelah dana diterima di rekening perusahaan
               dan bukti transfer dikonfirmasi.
+              ${invoiceNote ? `<div style="margin-top:8px;padding:6px;background:#eff6ff;border-radius:4px;white-space:pre-wrap;"><b>Catatan:</b> ${esc(invoiceNote)}</div>` : ''}
+              ${soNote ? `<div style="margin-top:6px;font-size:11px;color:#374151;white-space:pre-wrap;">Catatan SO: ${esc(soNote)}</div>` : ''}
             </div>
           </div>
         </div>
