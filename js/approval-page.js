@@ -11,7 +11,9 @@ import { getVendorRequestInfo } from './payment-request.js';
 
 // v11.133 — reject SO mengembalikan status ke DRAFT (bisa diedit & diajukan
 // ulang oleh sales); lihat SQL-v11.133. Label PPN tetap seperti v11.126.
-const BUILD = 'v11.133';
+// v11.137 — badge/panel SO harga include PPN (sales_orders.ppn_included):
+// tarif PPN dihitung terhadap DPP (grand total - PPN), bukan total_amount.
+const BUILD = 'v11.137';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -61,6 +63,12 @@ function nonPpnBadge(so) {
   if (!so?.is_export) return '';
   return ` <span style="background:#fef3c7;color:#92400e;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;">TANPA PPN</span>`;
 }
+// v11.137 — badge SO dengan harga jual SUDAH termasuk PPN
+// (sales_orders.ppn_included; lihat SQL-v11.137).
+function includePpnBadge(so) {
+  if (!so?.ppn_included) return '';
+  return ` <span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;" title="Harga jual sudah termasuk PPN">INCL. PPN</span>`;
+}
 // Baris kecil "kurs + setara rupiah" untuk SO valas.
 // grand_total_idr = 0 (data lama) → hitung sendiri grand_total × kurs.
 function idrEquiv(so) {
@@ -83,8 +91,16 @@ function ppnIdr(so) {
 // padahal ppn_amount sudah 11%. Tarif di bawah HANYA untuk label; nominal
 // tetap memakai ppn_amount / ppn_amount_idr (tidak ada angka yang berubah).
 let ppnRateSetting = 0;   // app_settings.ppn_rate, dimuat sekali saat init
+// v11.137 — dasar tarif = DPP, bukan total_amount. Untuk SO harga include PPN
+// total_amount SUDAH termasuk PPN, sehingga ppn/total hanya 9,91%.
+function dppOf(so) {
+  const grand = Number(so?.grand_total || 0);
+  const ppn   = Number(so?.ppn_amount || 0);
+  if (so?.ppn_included) return Math.max(Math.round((grand - ppn) * 100) / 100, 0);
+  return Number(so?.total_amount || 0);
+}
 function ppnRateOf(so) {
-  const total = Number(so?.total_amount || 0);
+  const total = dppOf(so);
   const ppn   = Number(so?.ppn_amount || 0);
   if (!(total > 0) || !(ppn > 0)) return 0;   // PPN 0 / belum dihitung: jangan mengarang tarif
   const derived = (ppn / total) * 100;
@@ -275,7 +291,7 @@ async function renderList() {
         <div class="journal-list-item" data-so-id="${so.id}">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
-              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${curBadge(so)}${nonPpnBadge(so)}<br>
+              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${curBadge(so)}${includePpnBadge(so)}${nonPpnBadge(so)}<br>
               <span style="font-size:13px;">${esc(so.partners?.name || '')} · ${esc(so.profiles?.full_name || so.profiles?.email || '')}</span>
             </div>
             <div style="text-align:right;font-size:13px;">
@@ -388,6 +404,19 @@ function renderDetailPanel(panel, lines, so = {}) {
       </div>`
     : '';
 
+  // v11.137 — SO harga SUDAH termasuk PPN: approver melihat DPP & PPN yang
+  // "tersembunyi" di dalam harga jual sebelum menyetujui.
+  const includePpnBanner = (!so.is_export && so.ppn_included)
+    ? `<div style="background:#dbeafe;color:#1e40af;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.6;">
+        <b>HARGA SUDAH TERMASUK PPN</b> — harga jual ${money(so.total_amount)} adalah
+        nilai yang dibayar customer. Rincian pajaknya:
+        DPP <b>${money(dppOf(so))}</b> + ${ppnLabel(so)}
+        <b>${money(so.ppn_amount)}</b>${cur === 'USD' ? ` (setara ${fmt(ppnIdr(so))})` : ''}
+        = grand total <b>${money(so.grand_total)}</b>.
+        Jurnal DO mencatat pendapatan (4-1000) sebesar DPP, bukan harga jual.
+      </div>`
+    : '';
+
   const rows = lines.map(l => {
     const plPrice = l.price_list_price != null ? money(l.price_list_price) : '—';
     const plEff   = l.price_list_effective_price != null ? money(l.price_list_effective_price) : '—';
@@ -438,11 +467,12 @@ function renderDetailPanel(panel, lines, so = {}) {
 
   panel.innerHTML = `
     ${nonPpnBanner}
+    ${includePpnBanner}
     ${cur === 'USD' ? `
     <div style="background:#eef2ff;color:#312e81;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.7;">
       <b>Mata uang: USD</b>
       · Kurs transaksi <b>${fmtKurs(so.exchange_rate)}</b><br>
-      Penjualan ${money(so.total_amount)}
+      ${so.ppn_included ? 'DPP' : 'Penjualan'} ${money(so.ppn_included ? dppOf(so) : so.total_amount)}
       ${so.is_export
         ? '· Tanpa PPN (non-PPN)'
         : `· ${ppnLabel(so)} ${money(so.ppn_amount)} (setara ${fmt(ppnIdr(so))})`}
@@ -450,7 +480,9 @@ function renderDetailPanel(panel, lines, so = {}) {
       · Setara rupiah <b>${fmt(idrEquiv(so))}</b>
       <div style="font-size:11px;color:#4338ca;">${so.is_export
         ? 'Harga di bawah ini dalam USD. SO ini TANPA PPN: jurnal DO hanya mencatat piutang & pendapatan pada kurs di atas, tanpa baris PPN 2-1300.'
-        : 'Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).'}</div>
+        : (so.ppn_included
+          ? 'Harga di bawah ini dalam USD dan SUDAH termasuk PPN: jurnal DO mencatat pendapatan sebesar DPP (harga - PPN) dan PPN Keluaran senilai rupiah kurs di atas.'
+          : 'Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).')}</div>
     </div>` : ''}
     ${warningBanner}
     <div style="overflow-x:auto;">
@@ -480,9 +512,12 @@ async function onApprove(soId) {
   // v11.124 — SO valas: approver harus sadar kurs yang dipakai jurnal.
   const so = soRows.find(r => Number(r.id) === Number(soId)) || {};
   // v11.131 — SO tanpa PPN diberi catatan tambahan di dialog approval.
+  // v11.137 — SO harga include PPN juga diberi catatan (DPP vs nilai dibayar).
   const catatanNonPpn = so.is_export
     ? '\n\nSO ini TANPA PPN: PPN tidak dipungut dan jurnal DO tidak membentuk baris PPN (2-1300).'
-    : '';
+    : (so.ppn_included
+      ? `\n\nSO ini harganya SUDAH termasuk PPN: DPP ${fmtCur(dppOf(so), soCur(so))} + PPN ${fmtCur(so.ppn_amount, soCur(so))} = grand total ${fmtCur(so.grand_total, soCur(so))}. Jurnal DO mencatat pendapatan sebesar DPP.`
+      : '');
   const msg = soCur(so) === 'USD'
     ? `Approve ${soLabel(so)}?\n\nTotal ${fmtCur(so.grand_total, 'USD')} = ${fmt(idrEquiv(so))}`
       + (so.is_export

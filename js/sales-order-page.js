@@ -73,7 +73,16 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // menjadi 1.850 x 35.675,68 = Rp 66.000.008 (lebih Rp 8). Rumus frontend
 // sekarang sama dengan RPC create/edit SO versi SQL-v11.135:
 //   subtotal = round(sell_qty * sell_unit_price * (1 - diskon%/100), 2)
-const BUILD = 'v11.135';
+// v11.137 — OPSI HARGA "INCLUDE PPN". #soPpnMode kini punya 3 nilai:
+//   ppn         -> harga jual = DPP, PPN 11% ditambahkan (perilaku lama)
+//   include_ppn -> harga jual SUDAH termasuk PPN: harga x qty = grand total
+//                  yang dibayar customer; DPP/PPN dihitung di dalamnya
+//   non_ppn     -> PPN tidak dipungut (dikirim p_is_export = true)
+// "include_ppn" disimpan di kolom baru sales_orders.ppn_included lewat RPC
+// set_so_ppn_included SESUDAH draft tersimpan (SQL-v11.137). Semua angka PPN
+// final tetap dihitung so_recalc_totals() saat submit approval, sehingga
+// form hanya menampilkan pratinjau dengan rumus yang sama.
+const BUILD = 'v11.137';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -140,22 +149,35 @@ function kursTransaksi() {
   return Number(document.getElementById('soKurs')?.value) || 0;
 }
 // ============================================================
-// v11.131 — PERLAKUAN PPN (ppn | non_ppn)
+// v11.131 — PERLAKUAN PPN (ppn | include_ppn | non_ppn)
 // ============================================================
-// 'non_ppn' = PPN tidak dipungut (0) → dikirim sebagai p_is_export = true.
+// 'non_ppn'     = PPN tidak dipungut (0) → dikirim sebagai p_is_export = true.
+// 'include_ppn' = harga jual SUDAH termasuk PPN → dikirim lewat RPC
+//                 set_so_ppn_included (sales_orders.ppn_included = true).
 // Default selalu 'ppn' supaya SO normal tetap PPN 11% (regresi IDR/USD aman).
 function modePpn() {
   const el = document.getElementById('soPpnMode');
   const v = el ? String(el.value || '').trim() : state.ppnMode;
-  return v === 'non_ppn' ? 'non_ppn' : 'ppn';
+  if (v === 'non_ppn') return 'non_ppn';
+  if (v === 'include_ppn') return 'include_ppn';
+  return 'ppn';
 }
 function isNonPpn() { return modePpn() === 'non_ppn'; }
+function isIncludePpn() { return modePpn() === 'include_ppn'; }
 // Badge daftar SO: menandai transaksi tanpa PPN agar mudah diaudit.
 function nonPpnBadge(so) {
   if (!so || !so.is_export) return '';
   return ' <span class="so-badge" style="background:#fef3c7;color:#92400e;'
     + 'padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;'
     + 'display:inline-block;margin-left:2px;">TANPA PPN</span>';
+}
+// v11.137 — badge daftar SO untuk harga include PPN (harga sudah termasuk PPN).
+function includePpnBadge(so) {
+  if (!so || !so.ppn_included) return '';
+  return ' <span class="so-badge" style="background:#dbeafe;color:#1e40af;'
+    + 'padding:2px 6px;border-radius:4px;font-size:11px;font-weight:600;'
+    + 'display:inline-block;margin-left:2px;" '
+    + 'title="Harga jual sudah termasuk PPN">INCL. PPN</span>';
 }
 function fmtDate(d) {
   if (!d) return '—';
@@ -668,6 +690,28 @@ async function simpanLokasiKirim(soId, shipAddrId) {
     return true;
   } catch (err) {
     toast('SO tersimpan, tetapi lokasi pengiriman gagal disimpan: '
+      + (err?.message || err), true);
+    return false;
+  }
+}
+
+// v11.137 — pembungkus RPC perlakuan PPN (harga include PPN). Sama seperti
+// simpanLokasiKirim: kegagalan di sini TIDAK membatalkan draft yang sudah
+// tersimpan, tetapi diberitahukan ke operator karena artinya SO akan dihitung
+// PPN normal (bukan include PPN) saat submit.
+// Import dinamis supaya halaman tetap hidup bila js/sales-order.js di server
+// belum versi v11.137.
+async function simpanPpnIncluded(soId, ppnIncluded) {
+  try {
+    const mod = await import('./sales-order.js');
+    if (typeof mod.setSOPpnIncluded !== 'function') {
+      throw new Error('js/sales-order.js di server masih versi lama '
+        + '(belum ada setSOPpnIncluded). Deploy ulang file js/sales-order.js.');
+    }
+    await mod.setSOPpnIncluded(soId, ppnIncluded);
+    return true;
+  } catch (err) {
+    toast('SO tersimpan, tetapi perlakuan PPN (include PPN) gagal disimpan: '
       + (err?.message || err), true);
     return false;
   }
@@ -1300,6 +1344,59 @@ function lineAmount(tr) {
   return Math.round(qty * price * (1 - disc / 100) * 100) / 100;
 }
 
+// v11.137 — blok "Perhitungan PPN" pada form (khusus harga include PPN).
+// Rumusnya SAMA dengan so_recalc_totals() v11.137 di database:
+//   DPP         = round(total / (1 + tarif/100), 2)
+//   PPN         = total - DPP      (selisih pembulatan ditampung di PPN)
+//   Grand Total = DPP + PPN = total   -> persis sama dengan nilai dibayar.
+// Angka ini hanya administrasi pajak; nominal SO tetap total (harga x qty).
+function renderPpnCalc({ includePpn, ppnRate, dpp, ppn, cur }) {
+  const box = document.getElementById('ppnCalcBox');
+  if (!box) return;
+  if (!includePpn) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = '';
+
+  const set = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  const totalPajak = Math.round((dpp + ppn) * 100) / 100;
+
+  set('ppnCalcGrand', fmtCur(totalPajak, cur));
+  set('ppnCalcDpp', fmtCur(dpp, cur));
+  set('ppnCalcPpn', fmtCur(ppn, cur));
+  set('ppnCalcTotal', fmtCur(totalPajak, cur));
+
+  const lbl = document.getElementById('ppnCalcPpnLabel');
+  if (lbl) lbl.textContent = `PPN ${ppnRate}% = ${ppnRate}% × DPP`;
+  // v11.137 — label DPP ikut tarif dari app_settings (default 11%), bukan
+  // angka 111% yang ditulis mati di HTML.
+  const dppLbl = document.getElementById('ppnCalcDppLabel');
+  if (dppLbl) {
+    dppLbl.textContent = ppnRate > 0
+      ? `Dasar Pengenaan Pajak (DPP) = grand total / (1 + ${ppnRate}%)`
+      : 'Dasar Pengenaan Pajak (DPP) = grand total';
+  }
+
+  // Setara rupiah untuk SO valas (info bantu operator, bukan nilai tersimpan).
+  const idrNote = document.getElementById('ppnCalcIdrNote');
+  if (idrNote) {
+    if (cur === 'USD') {
+      const kurs = kursTransaksi() || state.kursKmk || 0;
+      idrNote.style.display = '';
+      idrNote.textContent = kurs > 0
+        ? `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(dpp * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(totalPajak * kurs)}`
+        : 'Isi kurs transaksi untuk melihat setara rupiah perhitungan pajak.';
+    } else {
+      idrNote.style.display = 'none';
+      idrNote.textContent = '';
+    }
+  }
+}
+
 function recalcTotals() {
   let total = 0;
   document.querySelectorAll('#soLines .so-line-row').forEach(r => {
@@ -1309,22 +1406,48 @@ function recalcTotals() {
   });
 
   // v11.124 — semua angka dihitung dalam mata uang SO (IDR atau USD).
-  // v11.131 — perlakuan PPN mengikuti select #soPpnMode:
-  //   ppn      -> PPN = DPP x tarif (perilaku v11.125, regresi aman)
-  //   non_ppn  -> PPN = 0, grand total = DPP
+  // v11.131 — perlakuan PPN mengikuti select #soPpnMode.
+  // v11.137 — TIGA mode:
+  //   ppn         -> PPN = DPP x tarif (perilaku v11.125, regresi aman)
+  //   non_ppn     -> PPN = 0, grand total = DPP
+  //   include_ppn -> harga jual SUDAH termasuk PPN:
+  //                  DPP = round(total / (1+tarif/100), 2),
+  //                  PPN = total - DPP, grand total = total (nilai dibayar).
   // Nilai rupiah yang disimpan tetap dihitung RPC submit dengan kurs transaksi.
   const cur = state.currency;
   const ppnRate = state.ppnRate;
   const nonPpn = isNonPpn();
-  // v11.135 — PPN dibulatkan 2 desimal seperti so_recalc_totals()
-  // (round(v_total * v_rate / 100, 2)) supaya angka form = angka tersimpan.
-  const ppn = nonPpn ? 0 : Math.round(total * ppnRate) / 100;
-  const grand = total + ppn;
+  const includePpn = isIncludePpn() && !nonPpn;
+
+  let dpp = total;
+  let ppn = 0;
+  let grand = total;
+
+  if (includePpn && ppnRate > 0) {
+    // v11.137 — PPN dihitung DI DALAM harga; sisa pembulatan masuk PPN
+    // supaya DPP + PPN = total persis (sama dengan so_recalc_totals).
+    dpp = Math.round((total / (1 + ppnRate / 100)) * 100) / 100;
+    ppn = Math.round((total - dpp) * 100) / 100;
+    grand = Math.round((dpp + ppn) * 100) / 100 === Math.round(total * 100) / 100
+      ? total
+      : Math.round((dpp + ppn) * 100) / 100;
+  } else if (!nonPpn) {
+    // v11.135 — PPN dibulatkan 2 desimal seperti so_recalc_totals()
+    // (round(v_total * v_rate / 100, 2)) supaya angka form = angka tersimpan.
+    ppn = Math.round(total * ppnRate) / 100;
+    grand = total + ppn;
+    dpp = total;
+  }
 
   document.getElementById('totalAmount').textContent = fmtCur(total, cur);
   document.getElementById('ppnInfo').innerHTML = nonPpn
     ? `Tanpa PPN (non-PPN) · Grand Total: <b>${fmtCur(grand, cur)}</b>`
-    : `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`;
+    : (includePpn
+      ? `Harga sudah termasuk PPN ${ppnRate}% · Grand Total dibayar customer: <b>${fmtCur(grand, cur)}</b>`
+      : `PPN ${ppnRate}%: ${fmtCur(ppn, cur)} · Grand Total: <b>${fmtCur(grand, cur)}</b>`);
+
+  // v11.137 — blok "Perhitungan PPN" (hanya mode include PPN).
+  renderPpnCalc({ includePpn, ppnRate, dpp, ppn, cur });
 
   // Setara rupiah = info bantu untuk operator (bukan nilai yang disimpan;
   // nilai rupiah yang tersimpan dihitung RPC dengan kurs SO).
@@ -1336,7 +1459,9 @@ function recalcTotals() {
       idrEl.innerHTML = kurs > 0
         ? (nonPpn
           ? `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · grand total ${fmt(grand * kurs)} (tanpa PPN)`
-          : `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(grand * kurs)}`)
+          : (includePpn
+            ? `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(dpp * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(grand * kurs)}`
+            : `Setara rupiah @ ${fmtKurs(kurs)}: DPP ${fmt(total * kurs)} · PPN ${fmt(ppn * kurs)} · grand total ${fmt(grand * kurs)}`))
         : 'Isi kurs transaksi untuk melihat setara rupiah.';
     } else {
       idrEl.style.display = 'none';
@@ -1456,6 +1581,9 @@ async function onSubmit(e) {
       // v11.131 — is_export = true berarti TANPA PPN (bukan ekspor lagi).
       // Flag ini dibaca so_recalc_totals saat submit → ppn_amount 0, dan
       // mark_do_delivered melewati baris Cr 2-1300.
+      // v11.137 — mode "harga sudah termasuk PPN" TIDAK lewat flag ini
+      // (is_export tetap false); ditandai sesudah simpan lewat RPC
+      // set_so_ppn_included → sales_orders.ppn_included = true.
       currency: state.currency,
       exchange_rate: isUsdMode() ? kursTransaksi() : 1,
       is_export: isNonPpn(),
@@ -1470,6 +1598,9 @@ async function onSubmit(e) {
 
     if (isEditing) {
       await editSO(state.editingId, payload);
+      // v11.137 — perlakuan PPN include/normal disimpan lewat RPC terpisah
+      // (signature edit_sales_order tidak memuat flag ini).
+      await simpanPpnIncluded(state.editingId, isIncludePpn());
       // Hanya panggil RPC kalau pilihan berubah, supaya SO yang lokasi lamanya
       // sudah non-aktif tidak kehilangan catatan lokasi tanpa sengaja.
       if (shipId !== (state.shipAddrOriginal ?? null)) {
@@ -1480,6 +1611,8 @@ async function onSubmit(e) {
       toast('✓ SO diupdate');
     } else {
       const result = await createSO(payload);
+      // v11.137 — tanda harga include PPN. RPC menolak bila SO non-PPN.
+      await simpanPpnIncluded(result.id, isIncludePpn());
       if (shipId) await simpanLokasiKirim(result.id, shipId);
       toast(`✓ SO ${result.so_no} dibuat (draft)`);
     }
@@ -1543,7 +1676,7 @@ async function renderSOList() {
         <div class="journal-list-item">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
-              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${nonPpnBadge(so)}<br>
+              <b>${esc(so.so_no)}</b> ${statusBadge(so.status)}${includePpnBadge(so)}${nonPpnBadge(so)}<br>
               <span style="font-size:13px;">${esc(so.partners?.name || '')}</span><br>
               <span style="font-size:11px;color:#6b7280;">
                 Jatuh tempo: ${terms} hari · Due: ${fmtDate(dueDate)}
@@ -1616,10 +1749,16 @@ async function onEdit(soId) {
     // v11.131 — perlakuan PPN tersimpan di sales_orders.is_export
     // (true = tanpa PPN). Dipasang SEBELUM syncCurrencyUI karena fungsi itu
     // memanggil recalcTotals().
+    // v11.137 — urutan prioritas: ppn_included (harga sudah termasuk PPN)
+    // lebih dulu, lalu is_export (tanpa PPN), sisanya normal.
     const curSelEdit = document.getElementById('soCurrency');
     if (curSelEdit) curSelEdit.value = String(so.currency || 'IDR').trim().toUpperCase() === 'USD' ? 'USD' : 'IDR';
     const ppnSelEdit = document.getElementById('soPpnMode');
-    if (ppnSelEdit) ppnSelEdit.value = so.is_export ? 'non_ppn' : 'ppn';
+    if (ppnSelEdit) {
+      ppnSelEdit.value = so.ppn_included
+        ? 'include_ppn'
+        : (so.is_export ? 'non_ppn' : 'ppn');
+    }
     const kursSelEdit = document.getElementById('soKurs');
     // Kurs diisi SEBELUM syncCurrencyUI supaya kurs tersimpan tidak ditimpa KMK
     // (kurs SO lama boleh berbeda dari KMK — lihat peringatan di form).

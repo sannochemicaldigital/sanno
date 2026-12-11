@@ -209,6 +209,22 @@ export async function setSOShipAddress(soId, shipAddrId) {
 }
 
 // ============================================================
+// PERLAKUAN PPN SO — HARGA INCLUDE PPN (v11.137)
+// ============================================================
+// sales_orders.ppn_included hanya boleh diubah saat SO masih draft, lewat RPC
+// supaya aturan bisnis ditegakkan di server (role sales hanya SO milik sendiri,
+// periode tidak terkunci, tidak boleh digabung dengan non-PPN). Lihat
+// SQL/SQL-v11.137-so-include-ppn.sql BAGIAN 3.
+// Dipanggil SESUDAH createSO()/editSO() berhasil (draft sudah ada).
+export async function setSOPpnIncluded(soId, ppnIncluded) {
+  const { error } = await supabase.rpc('set_so_ppn_included', {
+    p_so_id: Number(soId),
+    p_ppn_included: !!ppnIncluded
+  });
+  if (error) throw error;
+}
+
+// ============================================================
 // PRICE LIST HELPER
 // ============================================================
 // v11.124 — sadar mata uang. currency 'IDR' (default) -> get_price_for_item_cur
