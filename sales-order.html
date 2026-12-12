@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Sales Order — Sanno Accounting</title>
-  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/style.css?v=11.140">
 </head>
 <body>
   <div class="container">
@@ -150,7 +150,9 @@
         </div>
 
         <!-- Tabel baris item -->
-        <div class="table-wrap" style="margin-top:8px;">
+        <!-- v11.139 — `scroll-head` (css/style.css) membekukan judul kolom
+             saat baris item banyak; di <=640px & saat cetak otomatis mati. -->
+        <div class="table-wrap scroll-head" style="margin-top:8px;">
           <table class="so-line-table">
             <colgroup>
               <col style="width:22%;">   <!-- Item -->
