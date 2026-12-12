@@ -450,16 +450,16 @@ function renderDetailPanel(panel, lines, so = {}) {
 
     return `
       <tr>
-        <td style="padding:6px 4px;font-size:12px;white-space:nowrap;">
+        <td data-label="SKU" style="padding:6px 4px;font-size:12px;white-space:nowrap;">
           <b>${esc(l.items?.sku || '')}</b>
         </td>
-        <td style="padding:6px 4px;font-size:12px;">${esc(l.items?.name || '')}</td>
-        <td style="padding:6px 4px;font-size:12px;text-align:right;">${Number(l.qty).toLocaleString('id-ID')}</td>
-        <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${plPrice}</td>
-        <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${soEff}</td>
-        <td style="padding:6px 4px;font-size:12px;text-align:right;">${diffHtml}</td>
-        <td style="padding:6px 4px;text-align:center;">${statusBadge}</td>
-        <td style="padding:6px 4px;font-size:11px;color:#6b7280;max-width:180px;word-break:break-word;">
+        <td data-label="Nama" style="padding:6px 4px;font-size:12px;">${esc(l.items?.name || '')}</td>
+        <td data-label="Qty" style="padding:6px 4px;font-size:12px;text-align:right;">${Number(l.qty).toLocaleString('id-ID')}</td>
+        <td data-label="Harga PL" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${plPrice}</td>
+        <td data-label="Harga Diajukan" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${soEff}</td>
+        <td data-label="Selisih" style="padding:6px 4px;font-size:12px;text-align:right;">${diffHtml}</td>
+        <td data-label="Status" style="padding:6px 4px;text-align:center;">${statusBadge}</td>
+        <td data-label="Alasan Sales" style="padding:6px 4px;font-size:11px;color:#6b7280;max-width:180px;word-break:break-word;">
           ${l.price_override_reason ? esc(l.price_override_reason) : '<span style="color:#9ca3af;">—</span>'}
         </td>
       </tr>`;
@@ -485,7 +485,10 @@ function renderDetailPanel(panel, lines, so = {}) {
           : 'Harga di bawah ini dalam USD. PPN tetap dipungut (penjualan lokal) dan dicatat dalam rupiah memakai kurs di atas; jurnal DO memakai kurs ini untuk nilai rupiah (base).')}</div>
     </div>` : ''}
     ${warningBanner}
-    <div style="overflow-x:auto;">
+    <!-- v11.140 — scroll-head: judul kolom tetap menempel saat rincian digulir
+         (desktop); di HP max-height dimatikan oleh css/style.css sehingga tetap
+         mode kartu + label dari data-label di setiap sel. -->
+    <div class="scroll-head">
       <table style="width:100%;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;">
         <thead>
           <tr style="background:#f3f4f6;">
@@ -741,24 +744,25 @@ function renderPRDetailPanel(panel, res) {
 
   const rows = lines.map((l, i) => `
     <tr>
-      <td style="padding:6px 4px;font-size:12px;text-align:right;color:#6b7280;">${i + 1}</td>
-      <td style="padding:6px 4px;font-size:12px;white-space:nowrap;">
+      <td data-label="#" style="padding:6px 4px;font-size:12px;text-align:right;color:#6b7280;">${i + 1}</td>
+      <td data-label="Akun Debit" style="padding:6px 4px;font-size:12px;white-space:nowrap;">
         <b>${esc(l.account_code || '')}</b> ${esc(l.account_name || '')}
       </td>
-      <td style="padding:6px 4px;font-size:12px;">${esc(l.description || '')}
+      <td data-label="Keterangan" style="padding:6px 4px;font-size:12px;">${esc(l.description || '')}
         ${l.partner_name ? `<div style="font-size:11px;color:#6b7280;">${esc(l.partner_name)}</div>` : ''}
       </td>
-      <td style="padding:6px 4px;font-size:12px;text-align:center;">${esc(l.currency_code || 'IDR')}</td>
-      <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.exchange_rate))}</td>
-      <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.amount))}</td>
-      <td style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.amount_idr))}</td>
+      <td data-label="Valas" style="padding:6px 4px;font-size:12px;text-align:center;">${esc(l.currency_code || 'IDR')}</td>
+      <td data-label="Kurs" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.exchange_rate))}</td>
+      <td data-label="Jumlah" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.amount))}</td>
+      <td data-label="Rupiah" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${esc(fmtNum(l.amount_idr))}</td>
     </tr>`).join('');
 
   const totalIdr = lines.reduce((s, l) => s + Number(l.amount_idr || 0), 0);
 
   panel.innerHTML = `
     ${meta}
-    <div style="overflow-x:auto;">
+    <!-- v11.140 — sama seperti panel detail SO: judul kolom menempel saat digulir. -->
+    <div class="scroll-head">
       <table style="width:100%;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;">
         <thead>
           <tr style="background:#f3f4f6;">

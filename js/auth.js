@@ -8,6 +8,12 @@
 //   * checkSessionState() dipakai js/access.js untuk menolak akun nonaktif
 //     dan memaksa ganti password sebelum halaman lain dipakai
 import { supabase } from './supabase-client.js';
+// v11.139 — judul kolom tabel untuk layar HP (<=640px). Dipasang di sini
+// karena auth.js dimuat oleh SEMUA halaman aplikasi, jadi tidak perlu
+// menambah <script> di 20 file HTML. Lihat js/mobile-labels.js.
+import { installMobileTableLabels } from './mobile-labels.js';
+
+installMobileTableLabels();
 
 // Kebijakan password (selaras validasi server di SQL-v11.81)
 export const PASSWORD_MIN_LENGTH = 10;

@@ -887,8 +887,10 @@ async function loadLabaRugi() {
   tbody.innerHTML = '<tr><td style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   try {
     const r = await labaRugi({ from: state.from, to: state.to });
+    // v11.139 — data-label: tabel ini tidak punya <thead>, jadi judul kolom
+    // harus dibawa tiap <td> supaya tetap tampil di HP (<=640px).
     const row = (label, val, cls = '') =>
-      `<tr class="${cls}"><td>${esc(label)}</td><td class="num">${fmt(val)}</td></tr>`;
+      `<tr class="${cls}"><td data-label="Keterangan">${esc(label)}</td><td data-label="Jumlah" class="num">${fmt(val)}</td></tr>`;
     const sectionTitle = t =>
       `<tr><td colspan="2" class="report-section-title">${esc(t)}</td></tr>`;
 
@@ -928,8 +930,9 @@ async function loadNeraca() {
   status.innerHTML = '';
   try {
     const n = await neraca({ asOf: state.to || null });
+    // v11.139 — data-label: tabel tanpa <thead>, judul kolom dibawa tiap <td>.
     const row = (label, val, cls = '') =>
-      `<tr class="${cls}"><td>${esc(label)}</td><td class="num">${fmt(val)}</td></tr>`;
+      `<tr class="${cls}"><td data-label="Keterangan">${esc(label)}</td><td data-label="Jumlah" class="num">${fmt(val)}</td></tr>`;
     const sectionTitle = t =>
       `<tr><td colspan="2" class="report-section-title">${esc(t)}</td></tr>`;
 

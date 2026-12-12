@@ -137,7 +137,7 @@ async function renderGudangDashboard(container) {
     container.innerHTML += `
       <div class="card" style="grid-column:1/-1;">
         <div style="font-size:14px;font-weight:600;margin-bottom:8px;">Item Perlu Restock</div>
-        <div class="table-wrap">
+        <div class="table-wrap scroll-head">
           <table>
             <thead><tr><th>SKU</th><th>Nama</th><th>Stok</th><th>Min</th><th>Satuan</th></tr></thead>
             <tbody>
@@ -513,7 +513,7 @@ async function renderBankCard() {
       </div>
     </div>
     ${plafonAlertHtml(items)}
-    <div class="table-wrap" style="margin-top:10px;">
+    <div class="table-wrap scroll-head" style="margin-top:10px;">
       <table>
         <thead>
           <tr>

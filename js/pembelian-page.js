@@ -775,7 +775,8 @@ function renderDetail(d) {
 
   document.getElementById('poDetailBody').innerHTML = `
     ${infoHtml}
-    <div class="table-wrap">
+    <!-- v11.140 scroll-head: rincian PO bisa panjang, judul kolom ikut menempel -->
+    <div class="table-wrap scroll-head">
       <table class="pb-table">
         <thead>
           <tr>
@@ -788,7 +789,7 @@ function renderDetail(d) {
       </table>
     </div>
     <h4 style="margin:16px 0 6px;font-size:14px;">Riwayat Penerimaan</h4>
-    <div class="table-wrap">
+    <div class="table-wrap scroll-head">
       <table class="pb-table">
         <thead>
           <tr>

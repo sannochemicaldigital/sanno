@@ -1250,7 +1250,8 @@ function paintCardPackagings() {
         : 'Hanya admin yang bisa menambah kemasan.'}</p>`;
   } else {
     wrap.innerHTML = `
-      <div class="table-wrap">
+      <!-- v11.140 scroll-head: judul kolom tetap terlihat saat daftar panjang -->
+      <div class="table-wrap scroll-head">
         <table class="pf-table">
           <thead><tr>
             <th>Label</th><th>Nama jual</th><th>Isi</th><th>Harga</th><th>Status</th><th>Aksi</th>
