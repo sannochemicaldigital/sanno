@@ -375,6 +375,36 @@ tbody tr:hover { background: #f9fafb; }
   padding: 2px 8px; font-size: 12px; font-variant-numeric: tabular-nums;
 }
 .journal-summary .sum-base { font-size: 14px; }
+/* v11.137 — blok "Perhitungan PPN" pada form Sales Order (harga include PPN).
+   Hanya tampil saat Perlakuan PPN = "Harga sudah termasuk PPN"; isinya murni
+   administrasi pajak (DPP & PPN di dalam harga jual). */
+.so-ppn-calc {
+  border: 1px solid #bfdbfe; border-radius: 8px; overflow: hidden;
+  background: #fff;
+}
+.so-ppn-calc-head {
+  background: #eff6ff; color: #1e40af; font-weight: 600;
+  font-size: 13px; padding: 7px 12px;
+}
+.so-ppn-calc-body {
+  padding: 10px 12px; font-size: 13px; color: #374151;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.so-ppn-calc-row {
+  display: flex; justify-content: space-between; align-items: baseline;
+  gap: 12px; font-variant-numeric: tabular-nums;
+}
+.so-ppn-calc-row.total {
+  border-top: 1px dashed #bfdbfe; margin-top: 3px; padding-top: 7px;
+  font-weight: 700; color: #1e40af;
+}
+.so-ppn-calc-note { font-size: 11px; color: #6b7280; line-height: 1.5; }
+@media (max-width: 640px) {
+  .so-ppn-calc-row { flex-direction: column; gap: 2px; }
+  .so-ppn-calc-row span:last-child { font-weight: 600; }
+}
+
+
 
 .journal-list-item {
   padding: 10px 0; border-bottom: 1px solid #eef0f3;
@@ -534,6 +564,69 @@ a.btn { display: inline-block; text-decoration: none; text-align: center; }
    kembali; gulir di dalam kotak tetap normal. */
 @media (hover: none) and (pointer: coarse) {
   .ledger-scroll { overscroll-behavior: auto; }
+}
+
+/* ==== v11.139 — Judul kolom tabel yang panjang: SATU mekanisme opt-in ====
+   Masalah yang berulang di proyek ini (Buku Besar v11.34, Piutang/Hutang/
+   Inventory v11.35, laporan lain): `.table-wrap` di baris 84 hanya punya
+   `overflow-x: auto`. Wadah itu menjadi scroll container, tetapi TIDAK
+   dibatasi tingginya, sehingga <thead> ikut tergulir ke atas dan judul
+   kolom "hilang" saat isinya panjang.
+
+   Dua perbaikan lama tidak bisa dipakai ulang di semua tempat:
+     - `body.freeze-head .tab-panel .table-wrap` (baris 706) hanya untuk
+       halaman BERTAB, dan SENGAJA tidak menyentuh modal;
+     - `.ledger-scroll` (baris 497) hanya untuk Buku Besar.
+   Jadi tabel di luar tab — mis. baris item Sales Order (sales-order.html)
+   — tidak pernah ikut terbantu. Menggeneralisasi selector lama akan
+   mengubah tabel/modal di halaman lain (masalah baru), karena itu kelas
+   baru di bawah ini SENGAJA opt-in: pakai `<div class="table-wrap
+   scroll-head">` hanya di halaman yang butuh. Halaman lain tidak berubah.
+   v11.140 — dipakai juga oleh panel "Lihat detail" di halaman Approval
+   (wrapper-nya dulu div inline `overflow-x:auto` di
+   js/approval-page.js, tidak kena selector mana pun).
+
+   Aman karena:
+     - `max-height` hanya memotong kalau isinya memang lebih tinggi, jadi
+       tabel pendek tampil persis seperti sebelumnya;
+     - tidak menambah border/radius/catatan visual lain;
+     - <=640px dimatikan, sebab di lebar itu tabel sudah berubah jadi kartu
+       (blok "Mobile: ubah tabel jadi card", baris 217) dan kotak gulir
+       bertinggi tetap membuat gestur HP terasa macet (kasus v11.95);
+     - @media print mengembalikan semuanya supaya hasil cetak tidak
+       terpotong/berjudul kolom ganda. */
+.scroll-head {
+  max-height: 60vh;
+  overflow: auto;
+}
+.scroll-head > table > thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background-color: #f3f4f6;
+  box-shadow: inset 0 -1px 0 #e5e7eb;
+}
+@media (max-width: 640px) {
+  /* Kembalikan PERSIS perilaku `.table-wrap` semula (hanya gulir mendatar,
+     tinggi mengikuti isi) supaya di HP tidak ada kotak gulir vertikal. */
+  .scroll-head {
+    max-height: none;
+    overflow-x: auto;
+  }
+  .scroll-head > table > thead th {
+    position: static;
+    box-shadow: none;
+  }
+}
+@media print {
+  .scroll-head {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .scroll-head > table > thead th {
+    position: static;
+    box-shadow: none;
+  }
 }
 
 @media print {
