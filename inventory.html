@@ -21,6 +21,7 @@
       <button data-tab="stock" class="active">Stok & Item</button>
       <button data-tab="adjust">Koreksi Stok</button>
       <button data-tab="opname">Opname Massal</button>
+      <button data-tab="blending">Blending</button>
       <button data-tab="pricelist">Price List</button>
       <button data-tab="sales-catalog">Katalog Sales</button>
     </div>
@@ -427,6 +428,231 @@
 
     </section>
 
+    <!-- ==================== TAB: BLENDING (v11.151) ==================== -->
+    <section id="tab-blending" class="tab-panel" style="display:none;">
+
+      <!-- DAFTAR RESEP -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;font-size:16px;">Resep Blending (BOM)</h3>
+            <p style="font-size:13px;color:#6b7280;margin:4px 0 0;">
+              Resep menentukan bahan dan qty untuk menghasilkan satu item. Satu item hasil hanya boleh punya satu resep aktif.
+            </p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" id="blendNewRecipeBtn" style="display:none;">+ Resep Baru</button>
+            <button type="button" class="btn btn-secondary" id="blendRecipeRefreshBtn" style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 12px;">
+          <input type="text" id="blendRecipeSearch" class="input"
+                 placeholder="Cari kode / nama resep / item hasil..." style="flex:1;min-width:200px;">
+          <label style="display:flex;align-items:center;gap:4px;font-size:13px;">
+            <input type="checkbox" id="blendShowInactive"> Tampilkan nonaktif
+          </label>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kode</th>
+                <th>Nama Resep</th>
+                <th>Item Hasil</th>
+                <th class="num">Qty Hasil</th>
+                <th class="num">Bahan</th>
+                <th class="num">Estimasi HPP</th>
+                <th>Status</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-blend-recipes"></tbody>
+          </table>
+        </div>
+        <div id="blendRecipeInfo" style="font-size:12px;color:#6b7280;margin-top:8px;"></div>
+      </div>
+
+      <!-- FORM RESEP -->
+      <div class="card" id="blendRecipeFormCard" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 id="blendRecipeFormTitle" style="margin:0;font-size:16px;">Resep Baru</h3>
+            <p style="font-size:13px;color:#6b7280;margin:4px 0 0;">
+              Qty bahan adalah qty untuk satu kali resep (basis qty hasil). Saat produksi, qty bahan diskalakan otomatis sesuai qty hasil aktual.
+            </p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="blendCancelRecipeBtn" style="padding:6px 12px;font-size:13px;">Tutup</button>
+        </div>
+
+        <form id="form-blend-recipe" style="margin-top:14px;">
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
+            <div class="form-row">
+              <label>Nama Resep <span style="color:#dc2626;">*</span></label>
+              <input type="text" id="blendRecipeName" maxlength="150" required placeholder="mis. Blending Produk X">
+            </div>
+            <div class="form-row">
+              <label>Item Hasil <span style="color:#dc2626;">*</span></label>
+              <select id="blendRecipeOutputItem" required>
+                <option value="">— pilih item —</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>Qty Hasil per Resep <span style="color:#dc2626;">*</span></label>
+              <input type="number" id="blendRecipeOutputQty" step="0.0001" min="0.0001" required>
+            </div>
+            <div class="form-row">
+              <label style="display:flex;align-items:center;gap:6px;margin-top:22px;">
+                <input type="checkbox" id="blendRecipeActive" checked> Resep aktif
+              </label>
+            </div>
+            <div class="form-row" style="grid-column:span 2;">
+              <label>Catatan (opsional)</label>
+              <input type="text" id="blendRecipeNote" maxlength="500" placeholder="mis. formula produksi harian">
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 8px;">
+            <div style="font-size:13px;font-weight:600;color:#374151;">Bahan Resep</div>
+            <button type="button" class="btn btn-secondary" id="blendAddRecipeLineBtn" style="padding:6px 12px;font-size:13px;">+ Tambah Bahan</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Item Bahan</th>
+                  <th class="num">Qty</th>
+                  <th>Catatan</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-blend-recipe-lines"></tbody>
+            </table>
+          </div>
+
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="blendSaveRecipeBtn">Simpan Resep</button>
+            <button type="button" class="btn btn-secondary" id="blendResetRecipeBtn">Reset</button>
+          </div>
+          <div id="blendRecipeFormInfo" style="font-size:12px;margin-top:8px;"></div>
+        </form>
+      </div>
+
+      <!-- PROSES BLENDING -->
+      <div class="card" id="blendProcessCard">
+        <h3 style="margin:0;font-size:16px;">Proses Blending</h3>
+        <p style="font-size:13px;color:#6b7280;margin:4px 0 12px;">
+          Pilih resep (qty bahan dihitung otomatis) atau isi bahan manual. Tekan <b>Hitung Pratinjau</b> dulu;
+          eksekusi baru mengubah stok dan membuat jurnal.
+        </p>
+
+        <form id="form-blend-process">
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">
+            <div class="form-row">
+              <label>Tanggal Produksi <span style="color:#dc2626;">*</span></label>
+              <input type="date" id="blendDate" required>
+            </div>
+            <div class="form-row" style="grid-column:span 2;">
+              <label>Resep</label>
+              <select id="blendRecipeSelect">
+                <option value="">— tanpa resep (bahan manual) —</option>
+              </select>
+              <div id="blendRecipeOutputInfo" style="font-size:12px;color:#6b7280;margin-top:4px;"></div>
+            </div>
+            <div class="form-row">
+              <label>Qty Hasil <span style="color:#dc2626;">*</span></label>
+              <input type="number" id="blendOutputQty" step="0.0001" min="0.0001" required>
+            </div>
+            <div class="form-row" id="blendManualOutputWrap">
+              <label>Item Hasil <span style="color:#dc2626;">*</span></label>
+              <select id="blendOutputItem">
+                <option value="">— pilih item —</option>
+              </select>
+            </div>
+            <div class="form-row" style="grid-column:span 2;">
+              <label>Catatan (opsional)</label>
+              <input type="text" id="blendNote" maxlength="500" placeholder="mis. produksi batch pagi">
+            </div>
+          </div>
+
+          <div id="blendManualLinesWrap" style="margin-top:4px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 8px;">
+              <div style="font-size:13px;font-weight:600;color:#374151;">Bahan Manual</div>
+              <button type="button" class="btn btn-secondary" id="blendAddManualLineBtn" style="padding:6px 12px;font-size:13px;">+ Tambah Bahan</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Item Bahan</th>
+                    <th class="num">Qty</th>
+                    <th>Catatan</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-blend-manual-lines"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn-primary" id="blendPreviewBtn">Hitung Pratinjau</button>
+            <button type="button" class="btn btn-danger" id="blendExecuteBtn" disabled style="display:none;">Eksekusi Blending</button>
+          </div>
+        </form>
+
+        <div id="blendPreviewArea" style="margin-top:14px;"></div>
+      </div>
+
+      <!-- RIWAYAT BATCH -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;font-size:16px;">Riwayat Produksi Blending</h3>
+            <p style="font-size:13px;color:#6b7280;margin:4px 0 0;">
+              Batch posted bisa dibatalkan (jurnal reversal bulan berjalan, stok dikembalikan).
+            </p>
+          </div>
+          <button type="button" class="btn btn-secondary" id="blendHistRefreshBtn" style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 12px;">
+          <input type="date" id="blendHistFrom" class="input" title="Dari tanggal">
+          <input type="date" id="blendHistTo" class="input" title="Sampai tanggal">
+          <select id="blendHistStatus" class="input" style="min-width:150px;">
+            <option value="">Semua status</option>
+            <option value="posted">Posted</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <input type="text" id="blendHistSearch" class="input"
+                 placeholder="Cari no batch / item / resep..." style="flex:1;min-width:200px;">
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>No. Batch</th>
+                <th>Tanggal</th>
+                <th>Item Hasil</th>
+                <th class="num">Qty</th>
+                <th class="num">Total HPP</th>
+                <th class="num">HPP / Unit</th>
+                <th>Resep</th>
+                <th>Status</th>
+                <th>Jurnal</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-blend-batches"></tbody>
+          </table>
+        </div>
+        <div id="blendHistInfo" style="font-size:12px;color:#6b7280;margin-top:8px;"></div>
+      </div>
+
+    </section>
+
     <!-- ==================== TAB: PRICE LIST ==================== -->
     <section id="tab-pricelist" class="tab-panel" style="display:none;">
 
@@ -627,6 +853,21 @@
     </section>
   </div>
 
+  <!-- Modal Detail Batch Blending -->
+  <div id="blendDetailModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9997;align-items:flex-start;justify-content:center;padding:16px;overflow:auto;">
+    <div style="background:#fff;border-radius:10px;max-width:980px;width:100%;margin:24px 0;padding:20px;box-shadow:0 4px 24px rgba(0,0,0,.2);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;">
+        <div>
+          <h3 id="blendDetailTitle" style="margin:0 0 4px;font-size:17px;">Detail Batch</h3>
+          <div id="blendDetailSub" style="font-size:12px;color:#6b7280;"></div>
+        </div>
+        <button type="button" id="blendDetailCloseBtn"
+                style="background:none;border:none;font-size:22px;cursor:pointer;color:#6b7280;padding:0 6px;">×</button>
+      </div>
+      <div id="blendDetailBody"></div>
+    </div>
+  </div>
+
   <!-- Modal Kartu Stok (klik baris di Daftar Stok) -->
   <div id="itemCardModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9998;align-items:flex-start;justify-content:center;padding:16px;overflow:auto;">
     <div style="background:#fff;border-radius:10px;max-width:980px;width:100%;margin:24px 0;padding:20px;box-shadow:0 4px 24px rgba(0,0,0,.2);">
@@ -733,6 +974,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/inventory-page.js?v=11.80.1"></script>
+  <script type="module" src="./js/inventory-page.js?v=11.151.1"></script>
 </body>
 </html>
