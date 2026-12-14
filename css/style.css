@@ -1102,7 +1102,13 @@ tr.pf-row:hover { background: #f9fafb; }
    halaman yang punya tombol #logoutBtn). Ikon orang + username
    diletakkan tepat di sebelah kiri tombol Keluar.
    --------------------------------------------------------------- */
-.user-chip-wrap { display: inline-flex; align-items: center; }
+/* v11.148.2 — di halaman yang topbar-nya hanya berisi <h1> + tombol Keluar
+   (approval, pembelian, inventory, kasir, dst.) chip menjadi ANAK KETIGA flex,
+   sehingga justify-content: space-between menaruhnya di TENGAH topbar.
+   margin-left:auto memaksa chip selalu menempel di sisi kanan, tepat di kiri
+   tombol Keluar — juga saat chip berada di dalam grup kanan (dashboard,
+   hutang, piutang, rekonsiliasi bank). */
+.user-chip-wrap { display: inline-flex; align-items: center; margin-left: auto; flex: 0 0 auto; }
 
 .user-chip {
   display: inline-flex; flex-direction: column; align-items: center; gap: 2px;
