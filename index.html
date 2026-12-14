@@ -40,6 +40,45 @@
     }
     .error.show { display: block; }
     .hint { font-size: 12px; color: #9ca3af; margin-top: -8px; margin-bottom: 16px; }
+
+    /* v11.149 — link "Lupa password" (tombol gaya tautan) */
+    .link-btn {
+      background: none; border: none; padding: 0; margin: 0;
+      width: auto; color: #2563eb; font: inherit; font-size: 12px;
+      font-weight: 600; cursor: pointer; text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .link-btn:hover:not(:disabled) { background: none; color: #1d4ed8; }
+
+    /* v11.149 — dialog lupa password (isian: username saja) */
+    .modal {
+      display: none; position: fixed; inset: 0; z-index: 50;
+      background: rgba(15, 23, 42, 0.45); padding: 16px;
+      align-items: center; justify-content: center;
+    }
+    .modal.show { display: flex; }
+    .modal-card {
+      background: #fff; border-radius: 12px; padding: 22px 24px;
+      width: 100%; max-width: 400px; max-height: calc(100vh - 32px);
+      overflow-y: auto; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.18);
+      text-align: left;
+    }
+    .modal-card h2 { font-size: 18px; margin: 0 0 6px; color: #1a1a1a; }
+    .modal-card p.sub2 {
+      font-size: 12px; color: #666; line-height: 1.5;
+      margin: 0 0 14px;
+    }
+    .modal-actions { display: flex; gap: 8px; }
+    .modal-actions button { width: auto; flex: 1; }
+    .btn-sekunder { background: #fff; color: #374151; border: 1px solid #d0d5dd; }
+    .btn-sekunder:hover:not(:disabled) { background: #f9fafb; }
+    .note {
+      display: none; font-size: 12.5px; line-height: 1.45; padding: 10px 12px;
+      border-radius: 8px; border: 1px solid transparent; margin-bottom: 14px;
+    }
+    .note.show { display: block; }
+    .note.ok { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+    .note.error { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
   </style>
 </head>
 <body>
@@ -58,14 +97,45 @@
       <label for="password">Password</label>
       <input type="password" id="password" autocomplete="current-password" required
              placeholder="••••••••">
-      <div class="hint">Lupa password? Hubungi admin — admin akan memberi password sementara.</div>
+      <div class="hint">
+        Lupa password?
+        <button type="button" class="link-btn" id="lupaBtn">Kirim password sementara ke email terdaftar</button>
+        — atau minta admin.
+      </div>
 
       <button type="submit" id="loginBtn">Masuk</button>
     </form>
   </div>
 
+  <!-- v11.149 — Dialog "Lupa password": isian HANYA username.
+       Alamat email tujuan tidak bisa diketik; server selalu memakai
+       profiles.email_kontak milik akun tersebut (SQL-v11.145). -->
+  <div class="modal" id="lupaModal" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="lupaTitle">
+      <h2 id="lupaTitle">Lupa Password</h2>
+      <p class="sub2">
+        Ketik username Anda. Password sementara dikirim ke <b>email kontak</b> yang
+        sudah terdaftar di akun Anda — bukan ke alamat yang diketik di sini.
+        Belum punya email kontak? Minta admin mengisinya di menu Users, lalu coba lagi.
+      </p>
+
+      <div id="lupaMsg" class="note"></div>
+
+      <form id="lupaForm" autocomplete="off">
+        <label for="lupaUsername">Username</label>
+        <input type="text" id="lupaUsername" autocomplete="username" required
+               placeholder="mis. admin atau nama@domain.com">
+
+        <div class="modal-actions">
+          <button type="submit" id="lupaKirim">Kirim</button>
+          <button type="button" class="btn-sekunder" id="lupaTutup">Tutup</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script type="module">
-    import { login, getAccount } from './js/auth.js?v=11.81.0';
+    import { login, getAccount, requestPasswordReset } from './js/auth.js?v=11.149.0';
 
     const form    = document.getElementById('loginForm');
     const emailEl = document.getElementById('email');
@@ -117,6 +187,77 @@
         showError(err?.message || 'Gagal login. Coba lagi.');
         resetBtn();
       }
+    });
+
+    // ============================================================
+    // v11.149 — LUPA PASSWORD (Edge Function forgot-password)
+    // Hanya username yang dikirim; email tujuan diambil server dari
+    // profiles.email_kontak (SQL-v11.145). Jangan menambah input email di sini.
+    // ============================================================
+    const lupaBtn     = document.getElementById('lupaBtn');
+    const lupaModal   = document.getElementById('lupaModal');
+    const lupaForm    = document.getElementById('lupaForm');
+    const lupaUser    = document.getElementById('lupaUsername');
+    const lupaMsgEl   = document.getElementById('lupaMsg');
+    const lupaKirim   = document.getElementById('lupaKirim');
+    const lupaTutup   = document.getElementById('lupaTutup');
+
+    function lupaTampilPesan(kind, teks) {
+      lupaMsgEl.className = `note ${kind} show`;
+      lupaMsgEl.textContent = teks;
+    }
+
+    function lupaBersihkanPesan() {
+      lupaMsgEl.className = 'note';
+      lupaMsgEl.textContent = '';
+    }
+
+    function bukaLupa() {
+      lupaBersihkanPesan();
+      // Bantu user: bawa username yang sudah diketik di form login
+      lupaUser.value = emailEl.value.trim();
+      lupaModal.classList.add('show');
+      lupaModal.setAttribute('aria-hidden', 'false');
+      (lupaUser.value ? lupaKirim : lupaUser).focus();
+    }
+
+    function tutupLupa() {
+      lupaModal.classList.remove('show');
+      lupaModal.setAttribute('aria-hidden', 'true');
+      lupaBtn.focus();
+    }
+
+    lupaBtn.addEventListener('click', bukaLupa);
+    lupaTutup.addEventListener('click', tutupLupa);
+
+    // Klik area gelap di luar kartu = tutup
+    lupaModal.addEventListener('click', (ev) => {
+      if (ev.target === lupaModal) tutupLupa();
+    });
+
+    // Esc = tutup
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && lupaModal.classList.contains('show')) tutupLupa();
+    });
+
+    lupaForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const uname = lupaUser.value.trim();
+      if (!uname) {
+        lupaTampilPesan('error', 'Username wajib diisi.');
+        lupaUser.focus();
+        return;
+      }
+
+      lupaKirim.disabled = true;
+      lupaKirim.textContent = 'Mengirim…';
+      lupaBersihkanPesan();
+
+      const hasil = await requestPasswordReset(uname);
+
+      lupaKirim.disabled = false;
+      lupaKirim.textContent = 'Kirim';
+      lupaTampilPesan(hasil.ok ? 'ok' : 'error', hasil.pesan);
     });
   </script>
 </body>
