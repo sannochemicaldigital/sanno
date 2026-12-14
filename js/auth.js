@@ -16,9 +16,11 @@ import { installMobileTableLabels } from './mobile-labels.js';
 // Modul ini hanya mengurus DOM; fungsi data di bawah dikirim saat install
 // supaya tidak ada import melingkar auth.js <-> profile-chip.js.
 // v11.149 — requestPasswordReset(): tombol "Lupa password" di index.html
-//   memanggil Edge Function forgot-password (SQL-v11.145). Browser HANYA
-//   mengirim username; alamat email tujuan selalu profiles.email_kontak di
-//   server, jadi password sementara tidak bisa diarahkan ke email orang lain.
+//   memanggil Edge Function forgot-password (SQL-v11.145).
+// v11.150 — reset mandiri WAJIB cocok username + email terdaftar: browser
+//   mengirim email yang diketik user, tetapi server hanya memakainya untuk
+//   VERIFIKASI terhadap profiles.email_kontak. Alamat tujuan kirim tetap dari
+//   database, dan email yang salah tidak mengubah profil korban sama sekali.
 import { installProfileChip } from './profile-chip.js';
 
 installMobileTableLabels();
@@ -272,27 +274,36 @@ export async function changePassword(oldPassword, newPassword) {
 
 /**
  * Minta password sementara lewat email kontak (Edge Function forgot-password,
- * SQL-v11.145). Dipakai link "Lupa password" di index.html.
+ * SQL-v11.150 — wajib cocok username + email terdaftar).
  *
  * Aturan keamanan (jangan diubah tanpa keputusan pemilik):
- *   * Browser HANYA mengirim username. Alamat email tujuan selalu diambil
- *     server dari profiles.email_kontak, jadi password sementara tidak bisa
- *     diarahkan ke email milik orang lain (cegah account takeover).
+ *   * Browser mengirim username + email yang DIKETIK user. Email itu hanya
+ *     untuk VERIFIKASI: server membandingkannya dengan profiles.email_kontak
+ *     dan alamat tujuan kirim tetap diambil dari database. Jadi password
+ *     sementara tidak bisa diarahkan ke email orang lain (cegah account
+ *     takeover), dan orang yang hanya tahu username orang lain tidak bisa
+ *     memicu reset (password lama korban tetap berlaku).
  *   * Username kosong = pakai sesi login aktif (dipakai halaman yang sudah
- *     login). Di halaman login, username wajib diisi.
- *   * Edge Function sengaja memberi kalimat yang SAMA untuk username tidak
- *     ada / email kosong / role tidak diikutkan, supaya tidak bisa dipakai
- *     menebak username. Jangan menambah detail di sisi browser.
+ *     login); email verifikasi diambil server dari profil pemilik sesi.
+ *   * Edge Function sengaja memberi SATU kalimat yang sama untuk semua hasil
+ *     (username tidak ada / email tidak cocok / email kosong / role tidak
+ *     diikutkan / throttle), supaya tidak bisa dipakai menebak username atau
+ *     email. Jangan menambah detail di sisi browser.
  *   * Fungsi ini tidak melempar error: kalau Edge Function belum di-deploy
  *     atau jaringan bermasalah, halaman login tetap stabil dan user diberi
  *     arahan minta admin.
  *
  * @param {string} [username] username tanpa domain (@sanno.local ditambah server)
+ * @param {string} [email] email kontak yang terdaftar (wajib di halaman login)
  * @returns {Promise<{ ok: boolean, pesan: string }>} pesan siap tampil (Bahasa Indonesia)
  */
-export async function requestPasswordReset(username = '') {
+export async function requestPasswordReset(username = '', email = '') {
   const isi = String(username || '').trim();
-  const body = isi ? { username: isi } : {};
+  const emailIsi = String(email || '').trim();
+
+  const body = {};
+  if (isi) body.username = isi;
+  if (emailIsi) body.email = emailIsi;
 
   try {
     const { data, error } = await supabase.functions.invoke('forgot-password', { body });
