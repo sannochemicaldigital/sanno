@@ -11,10 +11,11 @@ import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from '.
 import {
   listSalesCategories, saveSalesCategory, listSalesCatalog, setSalesCatalog
 } from './sales-catalog.js';
+import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.80.1';
+const BUILD = 'v11.151.1';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -65,6 +66,7 @@ const perms = {
   opnameView: false, opnameCreate: false, opnameApprove: false,
   priceListView: false, priceListManage: false,
   salesCatalogManage: false,
+  blendView: false, blendManage: false, blendExecute: false, blendCancel: false,
   itemDelete: false            // v11.57 — hapus item (superadmin)
 };
 const invFilter = {
@@ -134,6 +136,9 @@ let priceListHistOffset = 0;
 let priceListHistTotalCount = 0;
 let priceListHistReqSeq = 0;
 
+// ---------- state tab blending (v11.151) ----------
+let blendingInitialized = false;
+
 // ---------- state tab katalog sales (v11.56.0) ----------
 let salesCatalogInitialized = false;
 let scCategories = [];          // hasil list_sales_categories()
@@ -165,6 +170,10 @@ const scFilter = { search: '', categoryId: '', visible: '' };
   perms.priceListView   = await hasPermission('inventory.price_list.view');
   perms.priceListManage = await hasPermission('inventory.price_list.manage');
   perms.salesCatalogManage = await hasPermission('inventory.sales_catalog.manage');
+  perms.blendView    = await hasPermission('inventory.blend.view');
+  perms.blendManage  = await hasPermission('inventory.blend.manage');
+  perms.blendExecute = await hasPermission('inventory.blend.execute');
+  perms.blendCancel  = await hasPermission('inventory.blend.cancel');
   perms.itemDelete   = await hasPermission('inventory.item.delete');
 
   if (!perms.create)  document.getElementById('form-new-item').style.display = 'none';
@@ -183,6 +192,12 @@ const scFilter = { search: '', categoryId: '', visible: '' };
   if (!perms.salesCatalogManage) {
     const scTabBtn = document.querySelector('.tabs button[data-tab="sales-catalog"]');
     if (scTabBtn) scTabBtn.style.display = 'none';
+  }
+
+  // Blending hanya terlihat bila boleh melihat riwayat/resep.
+  if (!perms.blendView) {
+    const blendTabBtn = document.querySelector('.tabs button[data-tab="blending"]');
+    if (blendTabBtn) blendTabBtn.style.display = 'none';
   }
 
   const stockInDate = document.querySelector('#form-stock-in [name=movement_date]');
@@ -217,6 +232,22 @@ const scFilter = { search: '', categoryId: '', visible: '' };
         catch (err) {
           const el = document.getElementById('tbody-opname-lines');
           if (el) el.innerHTML = `<tr><td colspan="8" style="color:#b91c1c;">Gagal memuat: ${esc(err.message)}</td></tr>`;
+        }
+      }
+
+      if (btn.dataset.tab === 'blending' && !blendingInitialized) {
+        blendingInitialized = true;
+        try {
+          await initBlendingTab({
+            canManage: perms.blendManage,
+            canExecute: perms.blendExecute,
+            canCancel: perms.blendCancel,
+            toast,
+            onChanged: loadAll
+          });
+        } catch (err) {
+          const el = document.getElementById('tbody-blend-recipes');
+          if (el) el.innerHTML = `<tr><td colspan="8" style="color:#b91c1c;">Gagal memuat blending: ${esc(err.message)}</td></tr>`;
         }
       }
 
