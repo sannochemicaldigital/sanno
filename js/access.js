@@ -182,12 +182,14 @@ export async function renderNav(navEl, activePage = null) {
     }
   }
 
+  // v11.148 — tab "Akun Saya" DIHAPUS. Ganti password, lihat profil, dan
+  // (untuk admin) edit profil sekarang lewat ikon profil di topbar
+  // (js/profile-chip.js). Halaman ubah-password.html tetap ada karena dipakai
+  // pengalihan wajib-ganti-password (js/access.js baris guard di atas).
   navEl.innerHTML = allowed.map(m => {
     const badge = (m.page === 'approval' && approvalBadge > 0)
       ? ` <span class="nav-badge">${approvalBadge}</span>`
       : '';
     return `<a href="${m.href}" class="${m.page === activePage ? 'active' : ''}">${m.label}${badge}</a>`;
-  }).join('')
-    // v11.81 — menu akun sendiri (ganti password) selalu tersedia
-    + `<a href="./ubah-password.html" class="${activePage === 'ubah-password' ? 'active' : ''}">Akun Saya</a>`;
+  }).join('');
 }

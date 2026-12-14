@@ -82,8 +82,9 @@ function renderNav() {
     { href: './delivery.html', label: 'Delivery' },
     { href: './historical.html', label: 'Historis', active: true },
     { href: './approval.html', label: 'Approval' },
-    { href: './permissions.html', label: 'Permission' },
-    { href: './ubah-password.html', label: 'Akun Saya' }
+    { href: './permissions.html', label: 'Permission' }
+    // v11.148 — tab "Akun Saya" dihapus; profil & ganti password lewat ikon
+    // profil di topbar (js/profile-chip.js).
   ];
   nav.innerHTML = items.map(i =>
     `<a href="${i.href}" class="${i.active ? 'active' : ''}">${esc(i.label)}</a>`

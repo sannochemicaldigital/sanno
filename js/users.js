@@ -118,6 +118,29 @@ export async function updateUser(userId, { full_name, role, is_active }) {
   if (error) throw error;
 }
 
+/**
+ * Admin mengisi / menghapus email terdaftar (profiles.email_kontak) user lain
+ * maupun akun sendiri. RPC admin_set_user_email (SQL-v11.142): butuh role
+ * admin/superadmin + permission admin.users.edit + Gerbang B (role target
+ * harus ada di email_settings.enabled_roles). Email kosong = hapus.
+ * @param {string} userId  uuid profil target
+ * @param {string} email   email baru ('' = hapus)
+ * @returns {Promise<string>} email tersimpan ('' bila dihapus)
+ */
+export async function setUserEmail(userId, email) {
+  const { data, error } = await supabase.rpc('admin_set_user_email', {
+    p_user_id: userId,
+    p_email: email || ''
+  });
+  if (error) {
+    if (error.code === 'PGRST202' || /could not find the function/i.test(error.message || '')) {
+      throw new Error('Ubah email terdaftar belum aktif di server (SQL-v11.142 belum dijalankan).');
+    }
+    throw error;
+  }
+  return data || '';
+}
+
 export async function deleteUser(userId) {
   const { error } = await supabase.rpc('admin_delete_user', { p_user_id: userId });
   if (error) throw error;
