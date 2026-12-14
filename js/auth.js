@@ -12,8 +12,13 @@ import { supabase } from './supabase-client.js';
 // karena auth.js dimuat oleh SEMUA halaman aplikasi, jadi tidak perlu
 // menambah <script> di 20 file HTML. Lihat js/mobile-labels.js.
 import { installMobileTableLabels } from './mobile-labels.js';
+// v11.147 — ikon profil di topbar (sebelah tombol Keluar) + panel "Profil Saya".
+// Modul ini hanya mengurus DOM; fungsi data di bawah dikirim saat install
+// supaya tidak ada import melingkar auth.js <-> profile-chip.js.
+import { installProfileChip } from './profile-chip.js';
 
 installMobileTableLabels();
+installProfileChip({ getAccount, getMyEmailContact, logout });
 
 // Kebijakan password (selaras validasi server di SQL-v11.81)
 export const PASSWORD_MIN_LENGTH = 10;
@@ -128,6 +133,26 @@ export async function getAccount(fresh = false) {
 export async function isPasswordChangeRequired() {
   const acc = await getAccount();
   return acc?.must_change_password === true;
+}
+
+/**
+ * Status email kontak akun sendiri (RPC my_email_contact, SQL-v11.142).
+ * Dipakai panel "Profil Saya" (js/profile-chip.js).
+ * Tidak pernah melempar error: bila RPC belum ada / gagal, hasilnya null
+ * dan panel hanya menampilkan "belum diisi".
+ * @returns {Promise<null|{user_id?:string, role?:string, email_kontak:string|null,
+ *   email_enabled?:boolean, wajib_isi?:boolean}>}
+ */
+export async function getMyEmailContact() {
+  try {
+    const { data, error } = await supabase.rpc('my_email_contact');
+    if (error) throw error;
+    const row = Array.isArray(data) ? data[0] : data;
+    return row || null;
+  } catch (e) {
+    console.warn('getMyEmailContact:', e?.message || e);
+    return null;
+  }
 }
 
 /**
