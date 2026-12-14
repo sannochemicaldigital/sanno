@@ -1176,6 +1176,18 @@ tr.pf-row:hover { background: #f9fafb; }
   margin: 10px 0 0; font-size: 11px; line-height: 1.45; color: #9ca3af;
 }
 
+/* v11.148 — mode Edit Profil di panel (khusus admin).
+   Memakai .form-row yang sudah ada; di sini hanya dirapatkan. */
+.profile-form .form-row { margin-bottom: 10px; }
+.profile-form .form-row:last-child { margin-bottom: 0; }
+.profile-form .form-row input,
+.profile-form .form-row select { font-size: 13px; padding: 8px 10px; }
+.profile-form .form-row input:disabled {
+  background: #f3f4f6; color: #6b7280; cursor: not-allowed;
+}
+.profile-hint { margin-top: 4px; font-size: 11px; line-height: 1.4; color: #9ca3af; }
+.profile-actions .btn { padding: 9px 12px; font-size: 13px; }
+
 @media (max-width: 480px) {
   .profile-row { flex-direction: column; gap: 2px; }
   .profile-key { flex: none; font-size: 12px; }
