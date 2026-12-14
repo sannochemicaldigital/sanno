@@ -65,7 +65,6 @@ function toast(msg, isError = false) {
     if (!role) return;
 
     document.getElementById('logoutBtn').addEventListener('click', logout);
-    document.getElementById('roleBadge').textContent = `(${role})`;
 
     await renderNav(document.getElementById('mainNav'), 'dashboard');
 

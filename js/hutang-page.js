@@ -1972,7 +1972,6 @@ function bindFilters() {
   if (!role) return;
 
   document.getElementById('logoutBtn').addEventListener('click', logout);
-  document.getElementById('roleBadge').textContent = `(${role})`;
 
   await preloadPermissions();
   await renderNav(document.getElementById('mainNav'), 'hutang');

@@ -5,9 +5,11 @@
 // Isi:
 //   * ikon orang + username di bawahnya (tombol kecil di topbar);
 //   * diklik -> panel "Profil Saya": nama pengguna, nama lengkap, email
-//     terdaftar (profiles.email_kontak), email login, role, status akun,
+//     terdaftar (profiles.email_kontak), role, status akun,
 //     status password, password terakhir diubah, login terakhir,
 //     plus tombol "Ganti Password", "Edit Profil" (admin), dan "Keluar";
+//     v11.148.1 — email login (alamat @sanno.local) TIDAK ditampilkan karena
+//     membingungkan pemilik akun; yang tampil hanya email terdaftar.
 //   * v11.148 — mode EDIT khusus admin/superadmin: nama lengkap, email
 //     terdaftar, dan role bisa diubah dari panel. Nama pengguna (username)
 //     TIDAK bisa diubah. Status akun tetap lewat Pengaturan -> Users
@@ -27,7 +29,7 @@
 
 import { updateUser, setUserEmail, AVAILABLE_ROLES } from './users.js';
 
-const BUILD = 'v11.148.0';
+const BUILD = 'v11.148.1';
 
 // v11.148 — EDIT PROFIL hanya untuk role ini (keputusan pemilik: "sementara
 // hanya admin yang bisa edit"). Server juga memeriksa hal yang sama di RPC
@@ -92,17 +94,39 @@ function fmtWaktu(nilai) {
 // ============================================================
 // NAMA DI BAWAH IKON
 // ============================================================
-async function isiNamaChip() {
+// v11.148.1 — label chip = USERNAME (bukan kata "Akun").
+// Sesi Supabase bisa belum siap saat modul dimuat, sehingga percobaan pertama
+// bisa kosong; karena itu dicoba ulang beberapa kali sebelum menyerah.
+const NAMA_COBA = 8;      // 8 x 400ms ≈ 3,2 detik
+const JEDA_NAMA = 400;
+let namaTimer = null;
+
+async function isiNamaChip(percobaan = 0) {
   const el = document.getElementById('userChipName');
   if (!el) return;
+
+  let nama = '';
   try {
     const acc = deps?.getAccount ? await deps.getAccount() : null;
-    const nama = String(acc?.username || acc?.email || '').trim();
-    el.textContent = nama || 'Akun';
-    el.title = nama || 'Akun';
-  } catch (e) {
-    el.textContent = 'Akun';
+    nama = String(acc?.username || acc?.email || '').trim();
+  } catch (e) { /* diabaikan */ }
+
+  if (nama) {
+    el.textContent = nama;
+    el.title = `Profil saya — ${nama}`;
+    el.style.display = '';
+    return;
   }
+
+  if (percobaan < NAMA_COBA) {
+    clearTimeout(namaTimer);
+    namaTimer = setTimeout(() => isiNamaChip(percobaan + 1), JEDA_NAMA);
+    return;
+  }
+
+  // Username tetap tidak terbaca: jangan tulis "Akun", cukup ikonnya.
+  el.textContent = '';
+  el.style.display = 'none';
 }
 
 // ============================================================
@@ -194,9 +218,8 @@ function renderTampil() {
   const nama = String(acc.full_name || '').trim();
   const role = String(acc.role || '').trim();
   const emailKontak = String(kontak.email_kontak || '').trim();
-  const emailLogin = String(acc.email || '').trim();
 
-  headSub.innerHTML = `<b>${esc(uname || emailLogin || 'Akun')}</b>` +
+  headSub.innerHTML = `<b>${esc(uname || 'Profil')}</b>` +
     (nama ? ` &middot; ${esc(nama)}` : '');
 
   const rows = [
@@ -209,7 +232,6 @@ function renderTampil() {
           : '')
       : '<span class="profile-muted">belum diisi</span>' +
         ' <span class="profile-tag warn">lupa password mandiri belum aktif</span>'),
-    baris('Email login', emailLogin ? esc(emailLogin) : '—'),
     baris('Role', role ? esc(ROLE_LABEL[role] || role) : '—'),
     baris('Status akun', acc.is_active === false
       ? '<span class="profile-tag bad">Nonaktif</span>'
@@ -486,7 +508,7 @@ export function installProfileChip(dependensi) {
     <button type="button" class="user-chip" id="userChipBtn" title="Profil saya"
             aria-haspopup="dialog" aria-expanded="false">
       <span class="user-chip-icon">${svgOrang(22)}</span>
-      <span class="user-chip-name" id="userChipName">Akun</span>
+      <span class="user-chip-name" id="userChipName">&hellip;</span>
     </button>`;
 
   logoutBtn.parentNode.insertBefore(wrap, logoutBtn);
