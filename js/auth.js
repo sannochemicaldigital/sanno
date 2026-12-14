@@ -15,6 +15,10 @@ import { installMobileTableLabels } from './mobile-labels.js';
 // v11.147 — ikon profil di topbar (sebelah tombol Keluar) + panel "Profil Saya".
 // Modul ini hanya mengurus DOM; fungsi data di bawah dikirim saat install
 // supaya tidak ada import melingkar auth.js <-> profile-chip.js.
+// v11.149 — requestPasswordReset(): tombol "Lupa password" di index.html
+//   memanggil Edge Function forgot-password (SQL-v11.145). Browser HANYA
+//   mengirim username; alamat email tujuan selalu profiles.email_kontak di
+//   server, jadi password sementara tidak bisa diarahkan ke email orang lain.
 import { installProfileChip } from './profile-chip.js';
 
 installMobileTableLabels();
@@ -264,6 +268,69 @@ export async function changePassword(oldPassword, newPassword) {
 
   // Paksa baca ulang status akun (must_change_password sudah false di server)
   await getAccount(true);
+}
+
+/**
+ * Minta password sementara lewat email kontak (Edge Function forgot-password,
+ * SQL-v11.145). Dipakai link "Lupa password" di index.html.
+ *
+ * Aturan keamanan (jangan diubah tanpa keputusan pemilik):
+ *   * Browser HANYA mengirim username. Alamat email tujuan selalu diambil
+ *     server dari profiles.email_kontak, jadi password sementara tidak bisa
+ *     diarahkan ke email milik orang lain (cegah account takeover).
+ *   * Username kosong = pakai sesi login aktif (dipakai halaman yang sudah
+ *     login). Di halaman login, username wajib diisi.
+ *   * Edge Function sengaja memberi kalimat yang SAMA untuk username tidak
+ *     ada / email kosong / role tidak diikutkan, supaya tidak bisa dipakai
+ *     menebak username. Jangan menambah detail di sisi browser.
+ *   * Fungsi ini tidak melempar error: kalau Edge Function belum di-deploy
+ *     atau jaringan bermasalah, halaman login tetap stabil dan user diberi
+ *     arahan minta admin.
+ *
+ * @param {string} [username] username tanpa domain (@sanno.local ditambah server)
+ * @returns {Promise<{ ok: boolean, pesan: string }>} pesan siap tampil (Bahasa Indonesia)
+ */
+export async function requestPasswordReset(username = '') {
+  const isi = String(username || '').trim();
+  const body = isi ? { username: isi } : {};
+
+  try {
+    const { data, error } = await supabase.functions.invoke('forgot-password', { body });
+
+    if (error) {
+      // Server menolak dengan pesan yang memang boleh tampil (mis. username
+      // kosong / sesi kedaluwarsa) -> pakai pesan itu. Selain itu dilempar ke
+      // blok catch di bawah.
+      let pesanServer = '';
+      try {
+        const ctx = error?.context;
+        if (ctx && typeof ctx.json === 'function') {
+          const isiError = await ctx.json();
+          pesanServer = String(isiError?.pesan || '').trim();
+        }
+      } catch {
+        /* respons bukan JSON -> abaikan */
+      }
+      if (pesanServer) return { ok: false, pesan: pesanServer };
+      throw error;
+    }
+
+    const pesan = String(data?.pesan || '').trim();
+    return {
+      ok: data?.ok !== false,
+      pesan:
+        pesan ||
+        'Permintaan reset password dikirim. Periksa email kontak akun Anda (termasuk folder spam).',
+    };
+  } catch (e) {
+    console.warn('[auth] requestPasswordReset gagal:', e?.message || e);
+    return {
+      ok: false,
+      pesan:
+        'Layanan lupa password belum bisa dipakai. Minta admin memberi password sementara ' +
+        '(menu Users > Reset via Email).',
+    };
+  }
 }
 
 export async function currentUser() {
