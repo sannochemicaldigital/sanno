@@ -100,22 +100,24 @@
       <div class="hint">
         Lupa password?
         <button type="button" class="link-btn" id="lupaBtn">Kirim password sementara ke email terdaftar</button>
-        — atau minta admin.
+        — perlu username + email terdaftar, atau minta admin.
       </div>
 
       <button type="submit" id="loginBtn">Masuk</button>
     </form>
   </div>
 
-  <!-- v11.149 — Dialog "Lupa password": isian HANYA username.
-       Alamat email tujuan tidak bisa diketik; server selalu memakai
-       profiles.email_kontak milik akun tersebut (SQL-v11.145). -->
+  <!-- v11.150 — Dialog "Lupa password": isian username + email TERDAFTAR.
+       Email hanya untuk verifikasi di server (dicocokkan dengan
+       profiles.email_kontak); alamat tujuan kirim tetap dari database, jadi
+       orang yang hanya tahu username orang lain tidak bisa memicu reset. -->
   <div class="modal" id="lupaModal" aria-hidden="true">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="lupaTitle">
       <h2 id="lupaTitle">Lupa Password</h2>
       <p class="sub2">
-        Ketik username Anda. Password sementara dikirim ke <b>email kontak</b> yang
-        sudah terdaftar di akun Anda — bukan ke alamat yang diketik di sini.
+        Ketik username <b>dan</b> email kontak yang terdaftar di akun Anda. Keduanya
+        harus cocok — email di sini hanya untuk verifikasi, bukan alamat tujuan bebas.
+        Password sementara dikirim ke email kontak yang tersimpan di akun.
         Belum punya email kontak? Minta admin mengisinya di menu Users, lalu coba lagi.
       </p>
 
@@ -126,6 +128,11 @@
         <input type="text" id="lupaUsername" autocomplete="username" required
                placeholder="mis. admin atau nama@domain.com">
 
+        <label for="lupaEmail">Email terdaftar</label>
+        <input type="email" id="lupaEmail" autocomplete="email" required
+               placeholder="mis. nama@gmail.com">
+        <div class="hint">Harus sama dengan email kontak di menu Users. Salah email = tidak ada reset.</div>
+
         <div class="modal-actions">
           <button type="submit" id="lupaKirim">Kirim</button>
           <button type="button" class="btn-sekunder" id="lupaTutup">Tutup</button>
@@ -135,7 +142,7 @@
   </div>
 
   <script type="module">
-    import { login, getAccount, requestPasswordReset } from './js/auth.js?v=11.149.0';
+    import { login, getAccount, requestPasswordReset } from './js/auth.js?v=11.150.0';
 
     const form    = document.getElementById('loginForm');
     const emailEl = document.getElementById('email');
@@ -190,14 +197,16 @@
     });
 
     // ============================================================
-    // v11.149 — LUPA PASSWORD (Edge Function forgot-password)
-    // Hanya username yang dikirim; email tujuan diambil server dari
-    // profiles.email_kontak (SQL-v11.145). Jangan menambah input email di sini.
+    // v11.150 — LUPA PASSWORD (Edge Function forgot-password)
+    // Username + email terdaftar dikirim; email hanya diverifikasi di server
+    // terhadap profiles.email_kontak (SQL-v11.150). Alamat tujuan kirim tetap
+    // dari database. Pesan server sengaja generik untuk semua hasil.
     // ============================================================
     const lupaBtn     = document.getElementById('lupaBtn');
     const lupaModal   = document.getElementById('lupaModal');
     const lupaForm    = document.getElementById('lupaForm');
     const lupaUser    = document.getElementById('lupaUsername');
+    const lupaEmail   = document.getElementById('lupaEmail');
     const lupaMsgEl   = document.getElementById('lupaMsg');
     const lupaKirim   = document.getElementById('lupaKirim');
     const lupaTutup   = document.getElementById('lupaTutup');
@@ -214,11 +223,13 @@
 
     function bukaLupa() {
       lupaBersihkanPesan();
-      // Bantu user: bawa username yang sudah diketik di form login
+      // Bantu user: bawa username yang sudah diketik di form login.
+      // Email TIDAK pernah dibawa otomatis (harus diketik pemilik akun).
       lupaUser.value = emailEl.value.trim();
+      lupaEmail.value = '';
       lupaModal.classList.add('show');
       lupaModal.setAttribute('aria-hidden', 'false');
-      (lupaUser.value ? lupaKirim : lupaUser).focus();
+      (lupaUser.value ? lupaEmail : lupaUser).focus();
     }
 
     function tutupLupa() {
@@ -243,9 +254,21 @@
     lupaForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const uname = lupaUser.value.trim();
+      const mail  = lupaEmail.value.trim();
+
       if (!uname) {
         lupaTampilPesan('error', 'Username wajib diisi.');
         lupaUser.focus();
+        return;
+      }
+      if (!mail) {
+        lupaTampilPesan('error', 'Email terdaftar wajib diisi.');
+        lupaEmail.focus();
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(mail)) {
+        lupaTampilPesan('error', 'Format email belum benar. Contoh: nama@gmail.com');
+        lupaEmail.focus();
         return;
       }
 
@@ -253,7 +276,9 @@
       lupaKirim.textContent = 'Mengirim…';
       lupaBersihkanPesan();
 
-      const hasil = await requestPasswordReset(uname);
+      // Email hanya untuk verifikasi di server; server sendiri yang menentukan
+      // alamat kirim (profiles.email_kontak).
+      const hasil = await requestPasswordReset(uname, mail);
 
       lupaKirim.disabled = false;
       lupaKirim.textContent = 'Kirim';
