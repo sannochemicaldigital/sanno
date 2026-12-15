@@ -1,5 +1,8 @@
 // js/inventory-page.js
 import './input-clear.js';
+// v11.154 — helper generik Export CSV + Cetak A4 (tombol pakai data-export-table /
+// data-print-table di inventory.html).
+import './table-export.js?v=11.154.0';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
@@ -15,7 +18,7 @@ import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.151.1';
+const BUILD = 'v11.154.0';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -112,6 +115,9 @@ let opnameInitialized = false;
 let currentOpnameId = null;
 let opnameLinesCache = [];
 let currentOpnameStatus = '';
+// v11.153 — hasil RPC get_opname_journal untuk opname yang sedang dibuka
+// (null bila opname belum executed atau SQL-v11.153 belum dijalankan).
+let opnameJournalInfo = null;
 // get_opname() mengembalikan SEMUA line (jsonb) sekaligus, jadi line opname
 // tidak dipecah per halaman.
 const opnameFilter = { search: '', onlyDelta: false };
@@ -1762,28 +1768,133 @@ async function loadOpnameDetail() {
     opnameLinesCache = Array.isArray(header.lines) ? header.lines : [];
     window.__currentOpnameHeader = header;
 
+    // v11.153 — status jurnal akurat per koreksi (termasuk koreksi Rp 0 yang
+    // ditandai "tidak perlu jurnal", supaya badge tidak menggantung selamanya).
+    opnameJournalInfo = null;
+    if (header.status === 'executed') {
+      try {
+        const { data: jdata, error: jerr } = await supabase.rpc('get_opname_journal', { p_opname_id: currentOpnameId });
+        if (jerr) throw jerr;
+        const ji = Array.isArray(jdata) ? jdata[0] : jdata;
+        if (ji && typeof ji === 'object') opnameJournalInfo = ji;
+      } catch (err) {
+        // RPC belum ada (SQL-v11.153 belum dieksekusi) -> pakai badge lama.
+        console.warn('[inventory-page] get_opname_journal:', err?.message || err);
+      }
+    }
+
     currentOpnameStatus = header.status || '';
-    renderOpnameHeader(header);
+    renderOpnameHeader(header, opnameJournalInfo);
     renderOpnameLines(header.status);
-    renderOpnameActions(header);
+    renderOpnameActions(header, opnameJournalInfo);
   } catch (err) {
     if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
     if (headerEl) headerEl.innerHTML = `<span style="color:#b91c1c;">${esc(err.message)}</span>`;
   }
 }
 
-function renderOpnameHeader(h) {
-  const el = document.getElementById('opnameDetailHeader');
-  if (!el) return;
-  let journalBadge = '';
-  if (h.status === 'executed') {
+// ============================================================
+// v11.153 — PENJELASAN STATUS JURNAL OPNAME (RPC get_opname_journal)
+// ji = hasil RPC; null bila RPC belum ada -> kembali ke perilaku lama
+// (stock_opnames.journal_entry_id).
+// ============================================================
+function opnameJournalPill(bg, fg, text) {
+  return `<span style="background:${bg};color:${fg};padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">${text}</span>`;
+}
+
+function opnameJournalInfoHtml(h, ji) {
+  if (h.status !== 'executed') return { badge: '', note: '' };
+
+  if (!ji) {
     if (h.journal_entry_id != null) {
       const tgl = h.journal_posted_at ? new Date(h.journal_posted_at).toLocaleDateString('id-ID') : '';
-      journalBadge = `<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Jurnal sudah${tgl ? ' · ' + esc(tgl) : ''}</span>`;
-    } else {
-      journalBadge = `<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Belum dijurnal</span>`;
+      return {
+        badge: opnameJournalPill('#d1fae5', '#065f46', `Jurnal sudah${tgl ? ' · ' + esc(tgl) : ''}`),
+        note: ''
+      };
     }
+    return {
+      badge: opnameJournalPill('#fee2e2', '#991b1b', 'Belum dijurnal'),
+      note: `
+        <div style="margin-top:10px;padding:10px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:13px;color:#7f1d1d;line-height:1.55;">
+          <div><b>Artinya:</b> qty stok sudah disesuaikan, tetapi jurnal akuntansi (akun 1-1300 Persediaan / 5-2400 Beban Selisih Stok) belum dibuat.</div>
+          <div style="margin-top:6px;"><b>Langkah lanjut:</b> buka tab <b>Koreksi Stok</b> → centang <b>Hanya belum dijurnal</b> → klik <b>Posting semua belum dijurnal</b>. Posting jurnal tidak mengubah qty stok.</div>
+          <div style="margin-top:6px;color:#9a3412;">Rincian status jurnal belum tersedia — jalankan SQL/SQL-v11.153-opname-massal-status-jurnal.sql di Supabase.</div>
+        </div>`
+    };
   }
+
+  const adj = Number(ji.adjustment_count || 0);
+  const posted = Number(ji.posted_count || 0);
+  const pending = Number(ji.pending_count || 0);
+  const waived = Number(ji.waived_count || 0);
+  const journals = Array.isArray(ji.journals) ? ji.journals : [];
+  const nomor = journals.map(j => j.journal_no).filter(Boolean);
+  const locked = Array.isArray(ji.locked_dates) ? ji.locked_dates : [];
+  const tglJurnal = journals[0]?.posted_at
+    ? new Date(journals[0].posted_at).toLocaleDateString('id-ID') : '';
+
+  if (pending > 0) {
+    const izin = perms.stockAdjustPost
+      ? `klik tombol <b>Posting jurnal opname (${pending})</b> di bawah ini, atau buka tab <b>Koreksi Stok</b> → centang <b>Hanya belum dijurnal</b> → <b>Posting semua belum dijurnal</b>. Jurnal <b>ADJ-YYYYMM-NNNN</b> dibuat per tanggal opname (Dr/Cr 1-1300 Persediaan &amp; 5-2400 Beban Selisih Stok); qty stok <b>tidak berubah lagi</b>.`
+      : `Anda tidak punya izin <b>Posting jurnal koreksi stok</b> — minta admin/superadmin memposting dari tab <b>Koreksi Stok</b> → <b>Hanya belum dijurnal</b> → <b>Posting semua belum dijurnal</b>.`;
+    const lockedNote = locked.length
+      ? `<div style="margin-top:6px;color:#b91c1c;"><b>Periode terkunci:</b> ${esc(locked.join(', '))} — buka kunci periode dulu sebelum posting.</div>`
+      : '';
+    return {
+      badge: opnameJournalPill('#fee2e2', '#991b1b', 'Belum dijurnal'),
+      note: `
+        <div style="margin-top:10px;padding:10px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-size:13px;color:#7f1d1d;line-height:1.55;">
+          <div><b>Artinya:</b> qty stok <b>SUDAH disesuaikan</b> (stok fisik &amp; riwayat mutasi tercatat). Yang belum: <b>jurnal akuntansi</b> untuk <b>${pending} penyesuaian</b> senilai <b>Rp ${fmt(ji.pending_value)}</b>. Selama belum dijurnal, saldo <b>1-1300 Persediaan</b> dan <b>5-2400 Beban Selisih Stok</b> di buku besar / Trial Balance / Laba Rugi belum memuat selisih opname ini.</div>
+          <div style="margin-top:6px;"><b>Langkah lanjut:</b> ${izin}</div>
+          ${lockedNote}
+        </div>`
+    };
+  }
+
+
+  if (posted > 0) {
+    const waivedNote = waived > 0
+      ? `<div style="margin-top:6px;">${waived} penyesuaian bernilai <b>Rp 0</b> (harga rata-rata item 0) tidak dibuatkan jurnal dan ditandai "tidak perlu jurnal".</div>`
+      : '';
+    return {
+      badge: opnameJournalPill('#d1fae5', '#065f46', `Jurnal sudah${tglJurnal ? ' · ' + esc(tglJurnal) : ''}`),
+      note: `
+        <div style="margin-top:10px;padding:10px 12px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;font-size:13px;color:#065f46;line-height:1.55;">
+          <b>Sudah dijurnal.</b> ${posted} penyesuaian senilai <b>Rp ${fmt(ji.posted_value)}</b> masuk jurnal${nomor.length ? ` <b>${esc(nomor.join(', '))}</b>` : ''}. Tidak ada langkah lanjutan.
+          ${waivedNote}
+        </div>`
+    };
+  }
+
+  if (waived > 0) {
+    return {
+      badge: opnameJournalPill('#e5e7eb', '#374151', 'Tidak perlu jurnal'),
+      note: `
+        <div style="margin-top:10px;padding:10px 12px;background:#f3f4f6;border:1px solid #d1d5db;border-radius:8px;font-size:13px;color:#374151;line-height:1.55;">
+          <b>Artinya:</b> opname sudah dieksekusi (qty stok sudah disesuaikan), tetapi <b>semua ${waived} penyesuaian bernilai Rp 0</b> — harga rata-rata (avg_cost) item masih 0 — sehingga tidak ada nilai yang bisa dijurnal. <b>Tidak ada langkah lanjutan;</b> stok &amp; kartu stok sudah benar. Bila ingin nilai selisih terbukukan, isi harga beli item lebih dulu (stok masuk / pembelian); koreksi stok berikutnya akan bernilai.
+        </div>`
+    };
+  }
+
+  if (adj === 0) {
+    return {
+      badge: opnameJournalPill('#e5e7eb', '#374151', 'Tanpa penyesuaian'),
+      note: `
+        <div style="margin-top:10px;padding:10px 12px;background:#f3f4f6;border:1px solid #d1d5db;border-radius:8px;font-size:13px;color:#374151;line-height:1.55;">
+          Opname dieksekusi tanpa penyesuaian: semua qty fisik sama dengan stok sistem (atau item nonaktif dilewati). Tidak ada jurnal yang perlu dibuat.
+        </div>`
+    };
+  }
+
+  return { badge: '', note: '' };
+}
+
+
+function renderOpnameHeader(h, ji = null) {
+  const el = document.getElementById('opnameDetailHeader');
+  if (!el) return;
+  const { badge: journalBadge, note: journalNote } = opnameJournalInfoHtml(h, ji);
   el.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
       <div><b>${esc(h.opname_no)}</b> ${statusBadge(h.status)} ${journalBadge}</div>
@@ -1794,10 +1905,11 @@ function renderOpnameHeader(h) {
       ${h.cancel_reason ? `<div style="color:#b91c1c;">Batal: ${esc(h.cancel_reason)}</div>` : ''}
     </div>
     ${h.notes ? `<div style="margin-top:6px;color:#6b7280;font-size:13px;">Catatan: ${esc(h.notes)}</div>` : ''}
+    ${journalNote}
   `;
 }
 
-function renderOpnameActions(h) {
+function renderOpnameActions(h, ji = null) {
   const el = document.getElementById('opnameActionBar');
   if (!el) return;
   const s = h.status;
@@ -1818,8 +1930,22 @@ function renderOpnameActions(h) {
   if (s === 'submitted' && perms.opnameCreate) {
     btns.push(`<button type="button" class="btn btn-danger" id="opnameCancelBtn">Cancel</button>`);
   }
+
+  // v11.153 — langkah lanjut opname executed yang jurnalnya belum dibuat.
+  if (s === 'executed') {
+    const pending = ji ? Number(ji.pending_count || 0) : 0;
+    if (pending > 0 && perms.stockAdjustPost) {
+      btns.push(`<button type="button" class="btn btn-primary" id="opnamePostJournalBtn" style="background:#d97706;" title="Buat jurnal ADJ-YYYYMM-NNNN untuk penyesuaian opname ini">Posting jurnal opname (${pending})</button>`);
+    }
+    if (pending > 0 || !ji) {
+      btns.push(`<button type="button" class="btn btn-secondary" id="opnameOpenAdjustBtn" title="Buka tab Koreksi Stok: filter tanggal opname + hanya belum dijurnal">Buka Koreksi Stok (belum dijurnal)</button>`);
+    }
+  }
+
   if (!btns.length) {
-    el.innerHTML = `<span style="color:#6b7280;font-size:13px;">Tidak ada aksi tersedia.</span>`;
+    el.innerHTML = s === 'executed'
+      ? `<span style="color:#6b7280;font-size:13px;">Tidak ada langkah lanjutan — opname sudah dieksekusi.</span>`
+      : `<span style="color:#6b7280;font-size:13px;">Tidak ada aksi tersedia.</span>`;
     return;
   }
   el.innerHTML = btns.join(' ');
@@ -1830,6 +1956,8 @@ function renderOpnameActions(h) {
   document.getElementById('opnameRejectBtn')?.addEventListener('click', () => rejectOpnameHandler());
   document.getElementById('opnameCancelBtn')?.addEventListener('click', () => cancelOpnameHandler());
   document.getElementById('opnamePrintBtn')?.addEventListener('click', () => printOpnameForm());
+  document.getElementById('opnamePostJournalBtn')?.addEventListener('click', () => postOpnameJournalHandler());
+  document.getElementById('opnameOpenAdjustBtn')?.addEventListener('click', () => openStockAdjustForOpname());
 }
 
 function renderOpnameLines(status) {
@@ -2083,7 +2211,7 @@ async function executeOpnameHandler() {
     if (l.qty_physical == null) return false;
     return Number(l.qty_physical) !== Number(l.qty_system);
   });
-  const msg = `Approve & eksekusi opname ini?\n\n${rowsWithDelta.length} item akan di-adjust.`;
+  const msg = `Approve & eksekusi opname ini?\n\n${rowsWithDelta.length} item akan di-adjust (qty stok langsung berubah).\nJurnal akuntansi ADJ-YYYYMM-NNNN dibuat terpisah lewat tombol "Posting jurnal opname" setelah eksekusi (stok tidak berubah lagi saat posting).`;
   if (!confirm(msg)) return;
   const btn = document.getElementById('opnameExecuteBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Mengeksekusi...'; }
@@ -2146,6 +2274,83 @@ async function cancelOpnameHandler() {
     if (btn) { btn.disabled = false; btn.textContent = 'Cancel'; }
   }
 }
+
+// v11.153 — posting jurnal untuk koreksi stok milik opname yang sedang dibuka.
+// Stok TIDAK berubah di sini; hanya jurnal ADJ-YYYYMM-NNNN yang dibuat lewat
+// RPC post_stock_adjustment_journal (SQL-v11.24).
+async function postOpnameJournalHandler() {
+  if (!perms.stockAdjustPost) {
+    toast('Tidak ada akses posting jurnal koreksi stok', true);
+    return;
+  }
+  const ji = opnameJournalInfo || {};
+  const ids = Array.isArray(ji.pending_ids)
+    ? ji.pending_ids.map(Number).filter(n => Number.isInteger(n) && n > 0)
+    : [];
+  if (!ids.length) {
+    toast('Tidak ada penyesuaian yang menunggu jurnal', true);
+    return;
+  }
+  const locked = Array.isArray(ji.locked_dates) ? ji.locked_dates : [];
+  if (locked.length) {
+    toast('Tidak bisa posting: periode terkunci (' + locked.join(', ') + ')', true);
+    return;
+  }
+
+  const h = window.__currentOpnameHeader || {};
+  const pesan =
+    `Posting jurnal untuk ${ids.length} penyesuaian opname ${h.opname_no || ''}?\n\n` +
+    `Total nilai selisih: Rp ${fmt(ji.pending_value)}\n` +
+    `Dibuat jurnal ADJ-YYYYMM-NNNN (Dr/Cr 1-1300 Persediaan & 5-2400 Beban Selisih Stok).\n` +
+    `Qty stok TIDAK berubah — hanya jurnal akuntansi yang dibuat.`;
+  if (!confirm(pesan)) return;
+
+  const btn = document.getElementById('opnamePostJournalBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Memposting...'; }
+  try {
+    await postStockAdjustments({ ids });
+    await loadOpnameDetail();
+    await reloadOpnameHistory();
+  } catch (err) {
+    toast('Gagal posting jurnal opname: ' + (err.message || err), true);
+    // loadOpnameDetail() membangun ulang tombol + badge status dari data terbaru,
+    // jadi teks tombol TIDAK direset manual di sini (bisa salah jumlah pending).
+    await loadOpnameDetail();
+  }
+}
+
+// v11.153 — pindah ke tab Koreksi Stok dengan filter tanggal opname +
+// "Hanya belum dijurnal" aktif, supaya user bisa posting dari sana.
+async function openStockAdjustForOpname() {
+  const h = window.__currentOpnameHeader || {};
+  const dateStr = String(h.opname_date || '').slice(0, 10);
+
+  adjustFilter.search = '';
+  adjustFilter.from = dateStr;
+  adjustFilter.to = dateStr;
+  adjustFilter.onlyUnjournaled = true;
+
+  const searchEl = document.getElementById('saSearch');
+  if (searchEl) searchEl.value = '';
+  const fromEl = document.getElementById('saFrom');
+  if (fromEl) fromEl.value = dateStr;
+  const toEl = document.getElementById('saTo');
+  if (toEl) toEl.value = dateStr;
+  const chk = document.getElementById('saOnlyUnjournaled');
+  if (chk) chk.checked = true;
+
+  const wasInitialized = stockAdjustInitialized;
+  const tabBtn = document.querySelector('.tabs button[data-tab="adjust"]');
+  if (tabBtn) tabBtn.click();
+
+  // Tab sudah pernah dibuka -> klik tidak memuat ulang; panggil sendiri.
+  // Tab belum pernah dibuka -> initStockAdjustTab() memuat dengan filter di atas.
+  if (wasInitialized) await reloadStockAdjust();
+
+  const panel = document.getElementById('tab-adjust');
+  if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 
 function wireOpnameLinesFilter() {
   const searchEl = document.getElementById('opnameLineSearch');
