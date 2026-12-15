@@ -2,7 +2,7 @@
 import './input-clear.js';
 // v11.154 — helper generik Export CSV + Cetak A4 (tombol pakai data-export-table /
 // data-print-table di inventory.html).
-import './table-export.js?v=11.154.0';
+import './table-export.js?v=11.155.0';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
@@ -18,7 +18,7 @@ import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.154.0';
+const BUILD = 'v11.155.0';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -1837,7 +1837,7 @@ function opnameJournalInfoHtml(h, ji) {
   if (pending > 0) {
     const izin = perms.stockAdjustPost
       ? `klik tombol <b>Posting jurnal opname (${pending})</b> di bawah ini, atau buka tab <b>Koreksi Stok</b> → centang <b>Hanya belum dijurnal</b> → <b>Posting semua belum dijurnal</b>. Jurnal <b>ADJ-YYYYMM-NNNN</b> dibuat per tanggal opname (Dr/Cr 1-1300 Persediaan &amp; 5-2400 Beban Selisih Stok); qty stok <b>tidak berubah lagi</b>.`
-      : `Anda tidak punya izin <b>Posting jurnal koreksi stok</b> — minta admin/superadmin memposting dari tab <b>Koreksi Stok</b> → <b>Hanya belum dijurnal</b> → <b>Posting semua belum dijurnal</b>.`;
+      : `Akun Anda (role ini) belum memegang izin <b>Posting jurnal koreksi stok</b> (<code>inventory.stock_adjust.post</code>). Izin ini hanya untuk role admin/superadmin — minta superadmin menyalakannya di <b>Settings → Permissions</b> atau jalankan <code>SQL/SQL-v11.155-izin-posting-jurnal-koreksi-admin.sql</code> di Supabase, lalu muat ulang halaman ini (Ctrl+F5). Sementara itu posting bisa dilakukan oleh admin/superadmin dari tab <b>Koreksi Stok</b> → centang <b>Hanya belum dijurnal</b> → <b>Posting semua belum dijurnal</b>.`;
     const lockedNote = locked.length
       ? `<div style="margin-top:6px;color:#b91c1c;"><b>Periode terkunci:</b> ${esc(locked.join(', '))} — buka kunci periode dulu sebelum posting.</div>`
       : '';
