@@ -160,6 +160,12 @@
             <input type="checkbox" id="invOnlyLowStock">
             Hanya low stock
           </label>
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-inventory"
+                  data-export-title="Daftar Stok" data-export-name="daftar-stok"
+                  style="padding:6px 12px;font-size:12px;">Export CSV</button>
+          <button type="button" class="btn btn-secondary" data-print-table="#tbody-inventory"
+                  data-export-title="Daftar Stok" data-export-orient="portrait"
+                  style="padding:6px 12px;font-size:12px;">🖨 Cetak</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -183,6 +189,14 @@
       <!-- RIWAYAT MUTASI STOK -->
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;">Riwayat Mutasi Stok</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-movements"
+                  data-export-title="Riwayat Mutasi Stok" data-export-name="riwayat-mutasi-stok"
+                  style="padding:6px 12px;font-size:12px;">Export CSV</button>
+          <button type="button" class="btn btn-secondary" data-print-table="#tbody-movements"
+                  data-export-title="Riwayat Mutasi Stok"
+                  style="padding:6px 12px;font-size:12px;">🖨 Cetak</button>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -281,6 +295,12 @@
                   title="Buat jurnal ADJ-YYYYMM-NNNN untuk semua koreksi yang belum dijurnal (1 jurnal per tanggal)">
             Posting semua belum dijurnal
           </button>
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-stock-adjust"
+                  data-export-title="Riwayat Koreksi Stok" data-export-name="koreksi-stok"
+                  style="padding:8px 14px;font-size:13px;">Export CSV</button>
+          <button type="button" class="btn btn-secondary" data-print-table="#tbody-stock-adjust"
+                  data-export-title="Riwayat Koreksi Stok"
+                  style="padding:8px 14px;font-size:13px;">🖨 Cetak</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -320,6 +340,11 @@
             <h3 style="margin:0;font-size:16px;">Opname Massal</h3>
             <p style="font-size:13px;color:#6b7280;margin:4px 0 0;">
               Hitung stok fisik semua item aktif. Penyesuaian hanya dibuat untuk item dengan selisih.
+              Alur: <b>Draft → Submit → Approve &amp; Eksekusi</b> (qty stok langsung berubah), lalu
+              <b>Posting jurnal</b> — jurnal <b>ADJ-YYYYMM-NNNN</b> (Dr/Cr 1-1300 Persediaan &amp;
+              5-2400 Beban Selisih Stok) dibuat terpisah lewat tombol di detail opname atau tab
+              Koreksi Stok. Status <b>Executed</b> tanpa jurnal berarti stok sudah benar tetapi buku
+              besar belum mencatat selisihnya.
             </p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -363,6 +388,12 @@
             <input type="checkbox" id="opnameOnlyDiff">
             Hanya tampilkan item dengan selisih
           </label>
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-opname-lines"
+                  data-export-title="Daftar Item Opname" data-export-name="opname-items"
+                  style="padding:6px 12px;font-size:12px;">Export CSV</button>
+          <button type="button" class="btn btn-secondary" data-print-table="#tbody-opname-lines"
+                  data-export-title="Daftar Item Opname"
+                  style="padding:6px 12px;font-size:12px;">🖨 Cetak</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -400,6 +431,12 @@
           <input type="date" id="opnameHistTo" class="input" title="Sampai tanggal">
           <button type="button" class="btn btn-secondary" id="opnameHistRefreshBtn"
                   style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-opname-history"
+                  data-export-title="Riwayat Opname" data-export-name="riwayat-opname"
+                  style="padding:8px 14px;font-size:13px;">Export CSV</button>
+          <button type="button" class="btn btn-secondary" data-print-table="#tbody-opname-history"
+                  data-export-title="Riwayat Opname" data-export-orient="portrait"
+                  style="padding:8px 14px;font-size:13px;">🖨 Cetak</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -443,6 +480,12 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" id="blendNewRecipeBtn" style="display:none;">+ Resep Baru</button>
             <button type="button" class="btn btn-secondary" id="blendRecipeRefreshBtn" style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+            <button type="button" class="btn btn-secondary" data-export-table="#tbody-blend-recipes"
+                    data-export-title="Resep Blending (BOM)" data-export-name="resep-blending"
+                    style="padding:8px 14px;font-size:13px;">Export CSV</button>
+            <button type="button" class="btn btn-secondary" data-print-table="#tbody-blend-recipes"
+                    data-export-title="Resep Blending (BOM)" data-export-orient="portrait"
+                    style="padding:8px 14px;font-size:13px;">🖨 Cetak</button>
           </div>
         </div>
 
@@ -614,7 +657,15 @@
               Batch posted bisa dibatalkan (jurnal reversal bulan berjalan, stok dikembalikan).
             </p>
           </div>
-          <button type="button" class="btn btn-secondary" id="blendHistRefreshBtn" style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="blendHistRefreshBtn" style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+            <button type="button" class="btn btn-secondary" data-export-table="#tbody-blend-batches"
+                    data-export-title="Riwayat Produksi Blending" data-export-name="riwayat-blending"
+                    style="padding:8px 14px;font-size:13px;">Export CSV</button>
+            <button type="button" class="btn btn-secondary" data-print-table="#tbody-blend-batches"
+                    data-export-title="Riwayat Produksi Blending"
+                    style="padding:8px 14px;font-size:13px;">🖨 Cetak</button>
+          </div>
         </div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 12px;">
@@ -667,6 +718,12 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-secondary" id="plPrintBtn">🖨️ Cetak Form</button>
             <button type="button" class="btn btn-secondary" id="plRefreshBtn" style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+            <button type="button" class="btn btn-secondary" data-export-table="#tbody-price-list"
+                    data-export-title="Price List" data-export-name="price-list"
+                    style="padding:8px 14px;font-size:13px;">Export CSV</button>
+            <button type="button" class="btn btn-secondary" data-print-table="#tbody-price-list"
+                    data-export-title="Price List" data-export-orient="portrait"
+                    style="padding:8px 14px;font-size:13px;">🖨 Cetak</button>
           </div>
         </div>
 
@@ -710,7 +767,15 @@
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <h3 style="margin:0;font-size:16px;">Riwayat Perubahan Harga</h3>
-          <button type="button" class="btn btn-secondary" id="plHistResetBtn" style="display:none;padding:6px 12px;font-size:12px;">Reset filter</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="plHistResetBtn" style="display:none;padding:6px 12px;font-size:12px;">Reset filter</button>
+            <button type="button" class="btn btn-secondary" data-export-table="#tbody-price-list-history"
+                    data-export-title="Riwayat Perubahan Harga" data-export-name="riwayat-harga"
+                    style="padding:6px 12px;font-size:12px;">Export CSV</button>
+            <button type="button" class="btn btn-secondary" data-print-table="#tbody-price-list-history"
+                    data-export-title="Riwayat Perubahan Harga"
+                    style="padding:6px 12px;font-size:12px;">🖨 Cetak</button>
+          </div>
         </div>
         <div id="plHistFilterInfo" style="font-size:12px;color:#6b7280;margin:6px 0 12px;display:none;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
@@ -775,6 +840,14 @@
           <div id="scCatEditInfo" style="display:none;font-size:12px;color:#92400e;margin-top:8px;"></div>
         </form>
 
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-sc-categories"
+                  data-export-title="Kategori Sales" data-export-name="kategori-sales"
+                  style="padding:6px 12px;font-size:12px;">Export CSV</button>
+          <button type="button" class="btn btn-secondary" data-print-table="#tbody-sc-categories"
+                  data-export-title="Kategori Sales" data-export-orient="portrait"
+                  style="padding:6px 12px;font-size:12px;">🖨 Cetak</button>
+        </div>
         <div class="table-wrap" style="margin-top:14px;">
           <table>
             <thead>
@@ -802,8 +875,16 @@
               Item yang <strong>disembunyikan</strong> tidak muncul di dropdown Sales Order. Dokumen lama tidak berubah.
             </p>
           </div>
-          <button type="button" class="btn btn-secondary" id="scRefreshBtn"
-                  style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary" id="scRefreshBtn"
+                    style="padding:8px 14px;font-size:13px;">Muat ulang</button>
+            <button type="button" class="btn btn-secondary" data-export-table="#tbody-sales-catalog"
+                    data-export-title="Item Katalog Sales" data-export-name="katalog-sales"
+                    style="padding:8px 14px;font-size:13px;">Export CSV</button>
+            <button type="button" class="btn btn-secondary" data-print-table="#tbody-sales-catalog"
+                    data-export-title="Item Katalog Sales" data-export-orient="portrait"
+                    style="padding:8px 14px;font-size:13px;">🖨 Cetak</button>
+          </div>
         </div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:16px 0 12px;">
@@ -877,6 +958,9 @@
           <div id="cardItemSub" style="font-size:12px;color:#6b7280;"></div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;white-space:nowrap;">
+          <button type="button" class="btn btn-secondary" data-export-table="#tbody-item-card"
+                  data-export-title="Kartu Stok" data-export-name="kartu-stok"
+                  style="padding:6px 12px;font-size:13px;">Export CSV</button>
           <button type="button" id="cardPrintBtn" class="btn btn-secondary"
                   style="padding:6px 12px;font-size:13px;">🖨️ Cetak</button>
           <button type="button" id="closeItemCardBtn"
@@ -974,6 +1058,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/inventory-page.js?v=11.151.1"></script>
+  <script type="module" src="./js/inventory-page.js?v=11.154.0"></script>
 </body>
 </html>
