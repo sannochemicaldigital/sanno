@@ -1,8 +1,10 @@
 // js/pembelian-page.js
 // ============================================================
 // HALAMAN PEMBELIAN — Purchase Order + Penerimaan Barang (GRN)
-// Build: v11.162  (RPC: SQL-v11.70 skema, v11.71 PO, v11.72 GRN,
+// Build: v11.162.1  (RPC: SQL-v11.70 skema, v11.71 PO, v11.72 GRN,
 //                  v11.162 harga sudah termasuk PPN / include PPN)
+//                  v11.162.1: badge "INCL. PPN" ditulis inline style
+//                  (class .pb-incl-badge tidak ada di css/style.css)
 // Semua query lewat js/purchase.js (data layer). File ini hanya DOM.
 //
 // v11.162 — OPSI HARGA "SUDAH TERMASUK PPN" (include PPN)
@@ -33,8 +35,8 @@ import {
   defaultReceiveLines, toReceivePayload
 } from './purchase.js?v=11.162';
 
-console.log('[pembelian-page] build v11.162');
-document.body.dataset.build = 'v11.162';
+console.log('[pembelian-page] build v11.162.1');
+document.body.dataset.build = 'v11.162.1';
 
 // ============================================================
 // UTIL
@@ -145,10 +147,17 @@ function btn(act, label, cls) {
 }
 // v11.162 — badge PO dengan harga yang sudah termasuk PPN.
 // Dipakai di daftar PO (kolom No. PO) dan judul detail PO.
+// Gaya ditulis inline (sama dengan badge "INCL. PPN" di hutang-page.js) supaya
+// tidak bergantung pada css/style.css — modul pembelian memang memakai inline
+// style untuk semua badge/kolom khususnya.
 function includePpnBadge(flag) {
   if (!flag) return '';
-  return '<span class="pb-incl-badge" title="Harga satuan sudah termasuk PPN '
-    + '(DPP + PPN = nilai dibayar)">INCL. PPN</span>';
+  return ' <span style="font-family:system-ui,sans-serif;display:inline-block;'
+    + 'padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;'
+    + 'background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;'
+    + 'white-space:nowrap;vertical-align:middle;" '
+    + 'title="Harga sudah termasuk PPN — harga satuan = nilai dibayar, '
+    + 'PPN ada di dalam harga">INCL. PPN</span>';
 }
 
 // ============================================================
