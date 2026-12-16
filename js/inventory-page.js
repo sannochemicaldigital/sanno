@@ -18,7 +18,7 @@ import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.155.0';
+const BUILD = 'v11.160.1';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -61,7 +61,11 @@ let allItems = [];
 let inventoryRows = [];
 let allUnits = [];
 // State kartu stok (dideklarasikan di atas agar aman dari TDZ saat init)
-const cardState = { item: null, rows: [], journalMap: {}, truncated: false, unitMode: 'base' };
+const cardState = {
+  item: null, rows: [], journalMap: {}, truncated: false, unitMode: 'base',
+  // v11.160 — data koreksi stok per mutasi + koreksi hasil opname (blokir Edit/Hapus)
+  adjByMov: {}, opnameAdjIds: new Set()
+};
 
 const perms = {
   create: false, stockIn: false, viewPrice: false, viewMovement: false,
@@ -70,8 +74,12 @@ const perms = {
   priceListView: false, priceListManage: false,
   salesCatalogManage: false,
   blendView: false, blendManage: false, blendExecute: false, blendCancel: false,
-  itemDelete: false            // v11.57 — hapus item (superadmin)
+  itemDelete: false,           // v11.57 — hapus item (superadmin)
+  stockEdit: false             // v11.160 — edit/hapus Tambah Stok & Koreksi Stok (superadmin)
 };
+
+// v11.160 — state modal edit data stok (Tambah Stok / Koreksi Stok)
+const stockEditState = { mode: null, movement: null, adj: null, item: null };
 const invFilter = {
   search: '',
   onlyReserved: false,
@@ -181,6 +189,7 @@ const scFilter = { search: '', categoryId: '', visible: '' };
   perms.blendExecute = await hasPermission('inventory.blend.execute');
   perms.blendCancel  = await hasPermission('inventory.blend.cancel');
   perms.itemDelete   = await hasPermission('inventory.item.delete');
+  perms.stockEdit    = await hasPermission('inventory.stock_edit');   // v11.160 (superadmin)
 
   if (!perms.create)  document.getElementById('form-new-item').style.display = 'none';
   if (!perms.stockIn) document.getElementById('form-stock-in').style.display = 'none';
@@ -283,6 +292,7 @@ const scFilter = { search: '', categoryId: '', visible: '' };
   await loadUnitsAndFillDropdown();
   wireUnitsModal();
   wireItemCard();
+  wireStockEditModal();          // v11.160 — modal edit data stok (superadmin)
   await loadAll();
 })();
 
@@ -588,6 +598,8 @@ function closeItemCard() {
   cardState.rows = [];
   cardState.journalMap = {};
   cardState.truncated = false;
+  cardState.adjByMov = {};
+  cardState.opnameAdjIds = new Set();
 }
 
 async function openItemCard(sku) {
@@ -605,7 +617,7 @@ async function openItemCard(sku) {
   if (subEl) subEl.textContent = '';
   if (sumEl) sumEl.innerHTML = '';
   if (infoEl) infoEl.textContent = 'Memuat mutasi...';
-  if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   const fromEl = document.getElementById('cardDateFrom');
   const toEl   = document.getElementById('cardDateTo');
   if (fromEl) fromEl.value = '';
@@ -626,7 +638,7 @@ async function openItemCard(sku) {
       renderItemCardHeader();
       if (infoEl) infoEl.textContent = '';
       if (tbody) tbody.innerHTML =
-        '<tr><td colspan="9" style="text-align:center;color:#b45309;">Riwayat mutasi memerlukan akses inventory.movement.view</td></tr>';
+        '<tr><td colspan="10" style="text-align:center;color:#b45309;">Riwayat mutasi memerlukan akses inventory.movement.view</td></tr>';
       return;
     }
 
@@ -640,17 +652,42 @@ async function openItemCard(sku) {
     if (e2) throw e2;
 
     // Arah koreksi stok (movement -> stock_adjustments.qty_delta)
-    let adjMap = {};
+    // v11.160 — sekaligus simpan baris koreksi utk tombol Edit/Hapus (superadmin)
+    const adjByMov = {};
+    const adjMap = {};
     const { data: adjs, error: e3 } = await supabase
       .from('stock_adjustments')
-      .select('movement_id, qty_delta')
+      .select('id, movement_id, qty_delta, qty_before, qty_after, avg_cost_snapshot, reason, memo, adjust_date, journal_entry_id, needs_journal')
       .eq('item_id', item.id);
     if (e3) {
       console.warn('[kartu stok] gagal memuat stock_adjustments:', e3.message);
     } else {
       (adjs || []).forEach(a => {
-        if (a.movement_id != null) adjMap[a.movement_id] = Number(a.qty_delta);
+        if (a.movement_id != null) {
+          adjMap[a.movement_id] = Number(a.qty_delta);
+          adjByMov[a.movement_id] = a;
+        }
       });
+    }
+
+    // v11.160 — koreksi yang lahir dari opname massal tidak boleh diedit/dihapus
+    // dari kartu stok (sumbernya dokumen opname).
+    const opnameAdjIds = new Set();
+    if (perms.stockEdit) {
+      try {
+        const { data: opLines, error: e3b } = await supabase
+          .from('stock_opname_lines')
+          .select('adjustment_id')
+          .eq('item_id', item.id)
+          .not('adjustment_id', 'is', null);
+        if (e3b) {
+          console.warn('[kartu stok] gagal memuat stock_opname_lines:', e3b.message);
+        } else {
+          (opLines || []).forEach(l => { if (l.adjustment_id != null) opnameAdjIds.add(Number(l.adjustment_id)); });
+        }
+      } catch (err) {
+        console.warn('[kartu stok] stock_opname_lines:', err?.message || err);
+      }
     }
 
     // Nomor jurnal untuk kolom "Jurnal" (dipecah agar URL tidak kepanjangan)
@@ -667,7 +704,13 @@ async function openItemCard(sku) {
     }
 
     cardState.item = item;
-    cardState.rows = (movs || []).map(m => ({ ...m, signed: signedMovementQty(m, adjMap) }));
+    cardState.rows = (movs || []).map(m => ({
+      ...m,
+      signed: signedMovementQty(m, adjMap),
+      adj: adjByMov[m.id] || null      // v11.160 — dipakai tombol Edit/Hapus koreksi
+    }));
+    cardState.adjByMov = adjByMov;
+    cardState.opnameAdjIds = opnameAdjIds;
     cardState.journalMap = journalMap;
     cardState.truncated = (movs || []).length >= 1000;
 
@@ -677,7 +720,7 @@ async function openItemCard(sku) {
     console.error('openItemCard:', err);
     if (infoEl) infoEl.textContent = '';
     if (tbody) tbody.innerHTML =
-      `<tr><td colspan="9" style="color:#b91c1c;">Gagal memuat kartu stok: ${esc(err.message || err)}</td></tr>`;
+      `<tr><td colspan="10" style="color:#b91c1c;">Gagal memuat kartu stok: ${esc(err.message || err)}</td></tr>`;
   }
 }
 
@@ -764,7 +807,7 @@ function renderItemCard() {
     (!from || String(m.movement_date) >= from) && (!to || String(m.movement_date) <= to));
 
   if (!rows.length) {
-    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#9ca3af;">${
+    tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:#9ca3af;">${
       all.length ? 'Tidak ada mutasi pada rentang tanggal ini' : 'Belum ada mutasi stok untuk item ini'}</td></tr>`;
   } else {
     const unitLabel = cardQtyUnitLabel();
@@ -790,6 +833,7 @@ function renderItemCard() {
           <td data-label="Total" class="num">${perms.viewPrice ? fmt(m.total_cost) : '—'}</td>
           <td data-label="Jurnal" style="white-space:nowrap;font-size:12px;">${esc(jNo)}</td>
           <td data-label="Memo" style="font-size:12px;">${esc(m.memo || '—')}</td>
+          <td data-label="Aksi" style="white-space:nowrap;">${stockEditCellForMovement(m)}</td>
         </tr>`;
     }).join('');
   }
@@ -989,13 +1033,28 @@ function wireItemCard() {
       renderItemCard();
     });
     document.getElementById('cardPrintBtn')?.addEventListener('click', printItemCard);
+    // v11.160 — delegasi tombol Edit / Hapus di baris kartu stok
+    document.getElementById('tbody-item-card')?.addEventListener('click', (e) => {
+      const btnMvEdit = e.target.closest('[data-mv-edit]');
+      if (btnMvEdit) { e.stopPropagation(); openStockInEditByMovement(Number(btnMvEdit.dataset.mvEdit)); return; }
+      const btnMvDel = e.target.closest('[data-mv-del]');
+      if (btnMvDel) { e.stopPropagation(); deleteStockInByMovement(Number(btnMvDel.dataset.mvDel)); return; }
+      const btnAdjEdit = e.target.closest('[data-adj-edit]');
+      if (btnAdjEdit) { e.stopPropagation(); openStockAdjustEdit(Number(btnAdjEdit.dataset.adjEdit)); return; }
+      const btnAdjDel = e.target.closest('[data-adj-del]');
+      if (btnAdjDel) { e.stopPropagation(); deleteStockAdjustById(Number(btnAdjDel.dataset.adjDel)); }
+    });
     document.getElementById('cardUnitBase')?.addEventListener('click', () => setCardUnitMode('base'));
     document.getElementById('cardUnitDrum')?.addEventListener('click', () => setCardUnitMode('drum'));
     document.getElementById('cardDateFrom')?.addEventListener('change', renderItemCard);
     document.getElementById('cardDateTo')?.addEventListener('change', renderItemCard);
     modal.addEventListener('click', (e) => { if (e.target === modal) closeItemCard(); });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && modal.style.display === 'flex') closeItemCard();
+      if (e.key !== 'Escape' || modal.style.display !== 'flex') return;
+      // v11.160 — jangan tutup kartu stok saat modal edit data stok masih terbuka
+      const seModal = document.getElementById('stockEditModal');
+      if (seModal && seModal.style.display === 'flex') return;
+      closeItemCard();
     });
   }
 }
@@ -1405,6 +1464,17 @@ function wireStockAdjustHistory() {
       const btnUnpost = e.target.closest('[data-unpost-journal]');
       if (btnUnpost) {
         await unpostStockAdjustmentJournal(Number(btnUnpost.dataset.unpostJournal));
+        return;
+      }
+      // v11.160 — edit / hapus baris koreksi stok (superadmin)
+      const btnAdjEdit = e.target.closest('[data-adj-edit]');
+      if (btnAdjEdit) {
+        await openStockAdjustEdit(Number(btnAdjEdit.dataset.adjEdit));
+        return;
+      }
+      const btnAdjDel = e.target.closest('[data-adj-del]');
+      if (btnAdjDel) {
+        await deleteStockAdjustById(Number(btnAdjDel.dataset.adjDel));
       }
     });
   }
@@ -1413,7 +1483,7 @@ function wireStockAdjustHistory() {
 async function reloadStockAdjust() {
   adjustOffset = 0;
   const tbody = document.getElementById('tbody-stock-adjust');
-  if (tbody) tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
+  if (tbody) tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   const moreBtn = document.getElementById('saMoreBtn');
   if (moreBtn) moreBtn.style.display = 'none';
   const info = document.getElementById('saInfo');
@@ -1462,7 +1532,7 @@ async function loadStockAdjust(append = false) {
     adjustOffset += rows.length;
     renderStockAdjustRows(totalCount);
   } catch (err) {
-    tbody.innerHTML += `<tr><td colspan="11" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
+    tbody.innerHTML += `<tr><td colspan="12" style="color:#b91c1c;">${esc(err.message)}</td></tr>`;
   }
 }
 
@@ -1476,7 +1546,7 @@ function renderStockAdjustRows(totalCount) {
   }
 
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:#9ca3af;">Belum ada koreksi stok</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="12" style="text-align:center;color:#9ca3af;">Belum ada koreksi stok</td></tr>';
   } else {
     tbody.innerHTML = rows.map(r => {
       const d = Number(r.qty_delta);
@@ -1496,6 +1566,7 @@ function renderStockAdjustRows(totalCount) {
           <td data-label="Memo">${esc(r.memo || '—')}</td>
           <td data-label="Oleh">${esc(r.created_by_name || '—')}</td>
           <td data-label="Jurnal" style="white-space:nowrap;">${journalBadge}</td>
+          <td data-label="Aksi" style="white-space:nowrap;">${stockEditCellForAdjustRow(r)}</td>
         </tr>`;
     }).join('');
   }
@@ -1513,6 +1584,436 @@ function renderStockAdjustRows(totalCount) {
   const moreBtn = document.getElementById('saMoreBtn');
   if (moreBtn) moreBtn.style.display = adjustOffset < adjustTotalCount ? 'inline-block' : 'none';
 }
+
+// ============================================================
+// v11.160 — EDIT / HAPUS DATA STOK (khusus superadmin)
+//   Tambah Stok (stock_movements type 'in', tanpa jurnal)  -> stock_in_edit / stock_in_delete
+//   Koreksi Stok (stock_adjustments, belum dijurnal)       -> stock_adjust_edit / stock_adjust_delete
+// Izin: inventory.stock_edit (SQL-v11.160). Jurnal tidak pernah dihapus di sini.
+// ============================================================
+const STOCK_EDIT_BTN = 'padding:2px 8px;font-size:11px;';
+
+// v11.160.1 — penjaga memo: SAMA PERSIS dengan public._stock_in_memo_blocked(text)
+// di SQL-v11.160. Baris 'in' lama (sebelum RPC mengisi ref_journal_id) yang memonya
+// berpola dokumen/migrasi TIDAK boleh diedit/dihapus dari kartu stok.
+const STOCK_IN_LOCKED_MEMO = [
+  /^migrasi-beli/i,
+  /^pembelian dari /i,
+  /^terima /i,
+  /^produksi /i,
+  /^pembatalan /i
+];
+function stockInMemoBlocked(memo) {
+  const s = String(memo ?? '').trim();
+  if (!s) return false;
+  return STOCK_IN_LOCKED_MEMO.some(re => re.test(s));
+}
+
+// Tombol aksi pada baris kartu stok
+function stockEditCellForMovement(m) {
+  if (!perms.stockEdit) return '—';
+  if (m.type === 'in') {
+    // Mutasi dari dokumen resmi (pembelian, produksi) punya ref_journal_id -> tidak boleh diedit
+    if (m.ref_journal_id != null) return '—';
+    if (stockInMemoBlocked(m.memo)) {
+      return '<span style="color:#9ca3af;font-size:11px;" title="Baris lama dari pembelian / produksi / migrasi stok — tidak bisa diedit dari kartu stok">Dokumen</span>';
+    }
+    return `<button type="button" class="btn btn-secondary" data-mv-edit="${m.id}"
+                    style="${STOCK_EDIT_BTN}" title="Edit Tambah Stok ini">Edit</button>
+            <button type="button" class="btn btn-secondary" data-mv-del="${m.id}"
+                    style="${STOCK_EDIT_BTN}color:#b91c1c;" title="Hapus Tambah Stok ini">Hapus</button>`;
+  }
+  if (m.type === 'adjust') {
+    const a = m.adj;
+    if (!a) return '—';
+    if (a.journal_entry_id != null) {
+      return '<span style="color:#9ca3af;font-size:11px;" title="Koreksi masih dijurnal — batalkan posting jurnal dulu">Jurnal aktif</span>';
+    }
+    if (cardState.opnameAdjIds?.has(Number(a.id))) {
+      return '<span style="color:#9ca3af;font-size:11px;" title="Koreksi berasal dari opname massal">Opname</span>';
+    }
+    return `<button type="button" class="btn btn-secondary" data-adj-edit="${a.id}"
+                    style="${STOCK_EDIT_BTN}" title="Edit Koreksi Stok ini">Edit</button>
+            <button type="button" class="btn btn-secondary" data-adj-del="${a.id}"
+                    style="${STOCK_EDIT_BTN}color:#b91c1c;" title="Hapus Koreksi Stok ini">Hapus</button>`;
+  }
+  return '—';
+}
+
+// Tombol aksi pada baris tab Koreksi Stok (belum tahu asal opname -> dicek saat diklik)
+function stockEditCellForAdjustRow(r) {
+  if (!perms.stockEdit) return '—';
+  if (r.journal_entry_id != null) {
+    return '<span style="color:#9ca3af;font-size:11px;" title="Koreksi masih dijurnal — batalkan posting jurnal dulu">Jurnal aktif</span>';
+  }
+  return `<button type="button" class="btn btn-secondary" data-adj-edit="${r.adjustment_id}"
+                  style="${STOCK_EDIT_BTN}" title="Edit Koreksi Stok ini">Edit</button>
+          <button type="button" class="btn btn-secondary" data-adj-del="${r.adjustment_id}"
+                  style="${STOCK_EDIT_BTN}color:#b91c1c;" title="Hapus Koreksi Stok ini">Hapus</button>`;
+}
+
+// Data item terbaru untuk pratinjau perhitungan stok & HPP
+async function fetchItemForStockEdit(itemId) {
+  const { data, error } = await supabase
+    .from('items')
+    .select('id, sku, name, unit, stock_qty, avg_cost')
+    .eq('id', Number(itemId))
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+// Apakah koreksi ini lahir dari opname massal?
+async function adjIsFromOpname(adjId) {
+  try {
+    const { data, error } = await supabase
+      .from('stock_opname_lines')
+      .select('opname_id')
+      .eq('adjustment_id', Number(adjId))
+      .limit(1);
+    if (error) {
+      console.warn('[v11.160] cek opname:', error.message);
+      return false;   // biar RPC yang menolak kalau memang berasal dari opname
+    }
+    return (data || []).length > 0;
+  } catch (err) {
+    console.warn('[v11.160] cek opname:', err?.message || err);
+    return false;
+  }
+}
+
+// Segarkan tampilan setelah edit/hapus (kartu stok, daftar stok, riwayat koreksi)
+async function refreshAfterStockEdit() {
+  const modalCard = document.getElementById('itemCardModal');
+  const cardTerbuka = modalCard && modalCard.style.display === 'flex';
+  const sku = cardTerbuka ? (cardState.item?.sku || null) : null;
+  const tasks = [loadAll()];
+  if (stockAdjustInitialized) tasks.push(reloadStockAdjust());
+  await Promise.all(tasks);
+  if (sku) await openItemCard(sku);
+}
+
+// ---------- modal edit data stok ----------
+function wireStockEditModal() {
+  const modal = document.getElementById('stockEditModal');
+  if (!modal || modal.dataset.wired) return;
+  modal.dataset.wired = '1';
+  document.getElementById('seCloseBtn')?.addEventListener('click', closeStockEditModal);
+  document.getElementById('seCancelBtn')?.addEventListener('click', closeStockEditModal);
+  document.getElementById('seSaveBtn')?.addEventListener('click', saveStockEdit);
+  ['seQty', 'seCost'].forEach(id => {
+    document.getElementById(id)?.addEventListener('input', updateStockEditPreview);
+  });
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeStockEditModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal.style.display === 'flex') closeStockEditModal();
+  });
+}
+
+function closeStockEditModal() {
+  const modal = document.getElementById('stockEditModal');
+  if (modal) modal.style.display = 'none';
+  stockEditState.mode = null;
+  stockEditState.movement = null;
+  stockEditState.adj = null;
+  stockEditState.item = null;
+}
+
+function paintStockEditModal() {
+  const st = stockEditState;
+  const item = st.item;
+  const isIn = st.mode === 'in';
+  const el = (id) => document.getElementById(id);
+  if (!item || !el('stockEditModal')) return;
+
+  el('seTitle').textContent = isIn ? 'Edit Tambah Stok' : 'Edit Koreksi Stok';
+  el('seInfo').textContent = `${item.sku} — ${item.name} · satuan ${item.unit || '—'}`;
+
+  el('seDate').value = isIn ? String(st.movement.movement_date || '') : String(st.adj.adjust_date || '');
+  el('seDate').max = todayISO();
+
+  el('seQtyWrap').style.display = '';
+  el('seQtyLabel').textContent = isIn ? 'Qty masuk' : 'Qty fisik (sesudah koreksi)';
+  el('seQty').value = isIn ? Number(st.movement.qty || 0) : Number(st.adj.qty_after || 0);
+
+  el('seCostWrap').style.display = isIn ? '' : 'none';
+  if (isIn) el('seCost').value = Number(st.movement.unit_cost || 0);
+
+  el('seReasonWrap').style.display = isIn ? 'none' : '';
+  if (!isIn) el('seReason').value = st.adj.reason || '';
+
+  el('seMemo').value = (isIn ? st.movement.memo : st.adj.memo) || '';
+
+  el('seBeforeInfo').innerHTML = isIn
+    ? `Tersimpan: qty <b>${fmt(st.movement.qty)}</b> @ Rp <b>${fmt(st.movement.unit_cost)}</b> · tanggal <b>${esc(fmtDate(st.movement.movement_date))}</b>.`
+    : `Qty sebelum koreksi (tetap): <b>${fmt(st.adj.qty_before)}</b> · tersimpan: sesudah <b>${fmt(st.adj.qty_after)}</b> (selisih ${Number(st.adj.qty_delta) > 0 ? '+' : ''}${fmt(st.adj.qty_delta)}).`;
+
+  updateStockEditPreview();
+}
+
+// Pratinjau: stok & HPP setelah perubahan (rumus sama dengan RPC stock_in_edit / stock_adjust_edit)
+function updateStockEditPreview() {
+  const st = stockEditState;
+  const el = document.getElementById('sePreview');
+  const item = st.item;
+  if (!el || !item) return;
+
+  const stock = Number(item.stock_qty) || 0;
+  const rawQty = String(document.getElementById('seQty')?.value ?? '').trim();
+  const qtyNew = rawQty === '' ? NaN : Number(rawQty);
+  if (!isFinite(qtyNew) || qtyNew <= 0) {
+    el.style.color = '#b91c1c';
+    el.textContent = 'Qty harus angka lebih besar dari 0';
+    return;
+  }
+
+  if (st.mode === 'in') {
+    const rawCost = String(document.getElementById('seCost')?.value ?? '').trim();
+    const costNew = rawCost === '' ? NaN : Number(rawCost);
+    const qtyOld = Number(st.movement.qty) || 0;
+    const costOld = Number(st.movement.unit_cost) || 0;
+    const avgOld = Number(item.avg_cost) || 0;
+    const stockNew = stock - qtyOld + qtyNew;
+    if (!isFinite(costNew) || costNew < 0) {
+      el.style.color = '#b91c1c';
+      el.textContent = 'Harga satuan harus angka ≥ 0';
+      return;
+    }
+    if (stockNew < 0) {
+      el.style.color = '#b91c1c';
+      el.textContent = `Stok akan menjadi ${fmt(stockNew)} (minus) — perubahan akan ditolak.`;
+      return;
+    }
+    const nilaiBaru = stock * avgOld - qtyOld * costOld + qtyNew * costNew;
+    const avgNew = stockNew > 0 ? Math.max(Math.round((nilaiBaru / stockNew) * 10000) / 10000, 0) : avgOld;
+    const f4 = (n) => Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 4 });
+    el.style.color = '#065f46';
+    el.textContent = `Stok ${fmt(stock)} → ${fmt(stockNew)} · HPP rata-rata ${f4(avgOld)} → ${f4(avgNew)}`;
+    return;
+  }
+
+  const qtyBefore = Number(st.adj.qty_before) || 0;
+  const deltaOld = Number(st.adj.qty_delta) || 0;
+  const deltaNew = qtyNew - qtyBefore;
+  const stockNew = stock + (deltaNew - deltaOld);
+  if (stockNew < 0) {
+    el.style.color = '#b91c1c';
+    el.textContent = `Stok akan menjadi ${fmt(stockNew)} (minus) — perubahan akan ditolak.`;
+    return;
+  }
+  el.style.color = '#065f46';
+  el.textContent = `Selisih ${deltaOld > 0 ? '+' : ''}${fmt(deltaOld)} → ${deltaNew > 0 ? '+' : ''}${fmt(deltaNew)} · Stok ${fmt(stock)} → ${fmt(stockNew)} (HPP tidak berubah)`;
+}
+
+function showStockEditModal() {
+  const modal = document.getElementById('stockEditModal');
+  if (modal) modal.style.display = 'flex';
+}
+
+// Buka form edit untuk satu baris "Tambah Stok" (dari kartu stok)
+async function openStockInEditByMovement(movementId) {
+  if (!perms.stockEdit) { toast('Hanya superadmin yang boleh mengedit data stok', true); return; }
+  const m = (cardState.rows || []).find(x => Number(x.id) === Number(movementId));
+  if (!m) { toast('Baris mutasi tidak ditemukan. Muat ulang kartu stok.', true); return; }
+  if (m.type !== 'in') { toast('Hanya mutasi "Masuk" yang bisa diedit di sini', true); return; }
+  if (m.ref_journal_id != null) {
+    toast('Mutasi ini berasal dari dokumen/jurnal resmi dan tidak bisa diedit di sini', true);
+    return;
+  }
+  if (stockInMemoBlocked(m.memo)) {
+    toast('Baris lama dari pembelian / produksi / migrasi stok tidak bisa diedit dari kartu stok', true);
+    return;
+  }
+  try {
+    const item = await fetchItemForStockEdit(cardState.item?.id);
+    stockEditState.mode = 'in';
+    stockEditState.movement = m;
+    stockEditState.adj = null;
+    stockEditState.item = item;
+    paintStockEditModal();
+    showStockEditModal();
+  } catch (err) {
+    toast('Gagal membuka form edit: ' + (err.message || err), true);
+  }
+}
+
+// Buka form edit untuk satu baris Koreksi Stok (dari kartu stok atau tab Koreksi Stok)
+async function openStockAdjustEdit(adjId) {
+  if (!perms.stockEdit) { toast('Hanya superadmin yang boleh mengedit data stok', true); return; }
+  let adj = (cardState.rows || [])
+    .map(r => r.adj)
+    .find(a => a && Number(a.id) === Number(adjId)) || null;
+  let itemId = cardState.item?.id || null;
+  if (!adj) {
+    const r = (adjustRowsCache || []).find(x => Number(x.adjustment_id) === Number(adjId));
+    if (!r) { toast('Data koreksi tidak ditemukan. Muat ulang halaman.', true); return; }
+    adj = { ...r, id: r.adjustment_id };
+    itemId = r.item_id;
+  }
+  if (adj.journal_entry_id != null) {
+    toast('Koreksi ini sudah dijurnal. Batalkan posting jurnal dulu sebelum diedit.', true);
+    return;
+  }
+  if (await adjIsFromOpname(adjId)) {
+    toast('Koreksi ini berasal dari opname massal dan tidak bisa diedit di sini', true);
+    return;
+  }
+  try {
+    const item = await fetchItemForStockEdit(itemId);
+    stockEditState.mode = 'adjust';
+    stockEditState.movement = null;
+    stockEditState.adj = adj;
+    stockEditState.item = item;
+    paintStockEditModal();
+    showStockEditModal();
+  } catch (err) {
+    toast('Gagal membuka form edit: ' + (err.message || err), true);
+  }
+}
+
+// Simpan perubahan (Tambah Stok -> stock_in_edit, Koreksi Stok -> stock_adjust_edit)
+async function saveStockEdit() {
+  if (!perms.stockEdit) { toast('Hanya superadmin yang boleh mengedit data stok', true); return; }
+  const st = stockEditState;
+  if (!st.mode || !st.item) { toast('Tidak ada data yang sedang diedit', true); return; }
+
+  const btn = document.getElementById('seSaveBtn');
+  const isIn = st.mode === 'in';
+  const date = document.getElementById('seDate').value;
+  const memo = document.getElementById('seMemo').value.trim() || null;
+  const qty = Number(document.getElementById('seQty').value);
+
+  if (!date) { toast('Tanggal wajib diisi', true); return; }
+  if (!isFinite(qty) || qty <= 0) { toast('Qty harus angka lebih besar dari 0', true); return; }
+
+  let cost = null;
+  if (isIn) {
+    cost = Number(document.getElementById('seCost').value);
+    if (!isFinite(cost) || cost < 0) { toast('Harga satuan harus angka ≥ 0', true); return; }
+  }
+  const reason = isIn ? null : document.getElementById('seReason').value;
+  if (!isIn && !reason) { toast('Alasan wajib dipilih', true); return; }
+
+  const pesan = isIn
+    ? `Simpan perubahan Tambah Stok?\n\n`
+      + `Qty ${fmt(st.movement.qty)} → ${fmt(qty)}\n`
+      + `Harga satuan ${fmt(st.movement.unit_cost)} → ${fmt(cost)}\n`
+      + `Tanggal ${st.movement.movement_date} → ${date}\n\n`
+      + `Stok dan HPP rata-rata item akan dihitung ulang.`
+    : `Simpan perubahan Koreksi Stok?\n\n`
+      + `Qty sesudah ${fmt(st.adj.qty_after)} → ${fmt(qty)}\n`
+      + `Tanggal ${st.adj.adjust_date} → ${date}\n`
+      + `Alasan: ${reasonLabel(st.adj.reason)} → ${reasonLabel(reason)}\n\n`
+      + `Stok item akan disesuaikan (HPP rata-rata tidak berubah).`;
+  if (!confirm(pesan)) return;
+
+  btn.disabled = true;
+  btn.textContent = 'Menyimpan...';
+  try {
+    const req = isIn
+      ? supabase.rpc('stock_in_edit', {
+          p_movement_id: Number(st.movement.id),
+          p_qty: qty,
+          p_unit_cost: cost,
+          p_movement_date: date,
+          p_memo: memo
+        })
+      : supabase.rpc('stock_adjust_edit', {
+          p_adjustment_id: Number(st.adj.id),
+          p_qty_after: qty,
+          p_reason: reason,
+          p_memo: memo,
+          p_adjust_date: date
+        });
+    const { data, error } = await req;
+    if (error) throw error;
+    const res = Array.isArray(data) ? data[0] : data;
+    const ringkas = res && res.stock_before != null && res.stock_after != null
+      ? `${isIn ? 'Tambah Stok' : 'Koreksi Stok'} diperbarui — stok ${fmt(res.stock_before)} → ${fmt(res.stock_after)}`
+      : 'Perubahan tersimpan';
+    toast('✓ ' + (res?.message || ringkas));
+    closeStockEditModal();
+    await refreshAfterStockEdit();
+  } catch (err) {
+    toast('Gagal menyimpan: ' + (err.message || err), true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Simpan';
+  }
+}
+
+// Hapus satu baris "Tambah Stok" (stock_in_delete)
+async function deleteStockInByMovement(movementId) {
+  if (!perms.stockEdit) { toast('Hanya superadmin yang boleh menghapus data stok', true); return; }
+  const m = (cardState.rows || []).find(x => Number(x.id) === Number(movementId));
+  if (!m) { toast('Baris mutasi tidak ditemukan. Muat ulang kartu stok.', true); return; }
+  if (m.ref_journal_id != null) {
+    toast('Mutasi ini berasal dari dokumen/jurnal resmi dan tidak bisa dihapus di sini', true);
+    return;
+  }
+  if (stockInMemoBlocked(m.memo)) {
+    toast('Baris lama dari pembelian / produksi / migrasi stok tidak bisa dihapus dari kartu stok', true);
+    return;
+  }
+  const ok = confirm(
+    `Hapus Tambah Stok ini?\n\n`
+    + `Tanggal ${m.movement_date}\n`
+    + `Qty ${fmt(m.qty)} @ Rp ${fmt(m.unit_cost)}\n`
+    + (m.memo ? `Memo: ${m.memo}\n` : '')
+    + `\nStok dan HPP rata-rata item dikembalikan seperti sebelum mutasi ini. Tidak bisa dibatalkan.`
+  );
+  if (!ok) return;
+  try {
+    const { data, error } = await supabase.rpc('stock_in_delete', { p_movement_id: Number(movementId) });
+    if (error) throw error;
+    const res = Array.isArray(data) ? data[0] : data;
+    toast('✓ ' + ((res && res.message) || 'Tambah Stok dihapus'));
+    await refreshAfterStockEdit();
+  } catch (err) {
+    toast('Gagal menghapus: ' + (err.message || err), true);
+  }
+}
+
+// Hapus satu baris Koreksi Stok (stock_adjust_delete)
+async function deleteStockAdjustById(adjId) {
+  if (!perms.stockEdit) { toast('Hanya superadmin yang boleh menghapus data stok', true); return; }
+  let adj = (cardState.rows || [])
+    .map(r => r.adj)
+    .find(a => a && Number(a.id) === Number(adjId)) || null;
+  if (!adj) {
+    const r = (adjustRowsCache || []).find(x => Number(x.adjustment_id) === Number(adjId));
+    if (!r) { toast('Data koreksi tidak ditemukan. Muat ulang halaman.', true); return; }
+    adj = { ...r, id: r.adjustment_id };
+  }
+  if (adj.journal_entry_id != null) {
+    toast('Koreksi ini sudah dijurnal. Batalkan posting jurnal dulu sebelum dihapus.', true);
+    return;
+  }
+  if (await adjIsFromOpname(adjId)) {
+    toast('Koreksi ini berasal dari opname massal dan tidak bisa dihapus di sini', true);
+    return;
+  }
+  const d = Number(adj.qty_delta) || 0;
+  const ok = confirm(
+    `Hapus Koreksi Stok ini?\n\n`
+    + `Tanggal ${adj.adjust_date}\n`
+    + `Qty ${fmt(adj.qty_before)} → ${fmt(adj.qty_after)} (selisih ${d > 0 ? '+' : ''}${fmt(d)})\n`
+    + `Alasan: ${reasonLabel(adj.reason)}\n`
+    + (adj.memo ? `Memo: ${adj.memo}\n` : '')
+    + `\nStok item dikembalikan seperti sebelum koreksi ini. Tidak bisa dibatalkan.`
+  );
+  if (!ok) return;
+  try {
+    const { data, error } = await supabase.rpc('stock_adjust_delete', { p_adjustment_id: Number(adjId) });
+    if (error) throw error;
+    const res = Array.isArray(data) ? data[0] : data;
+    toast('✓ ' + ((res && res.message) || 'Koreksi Stok dihapus'));
+    await refreshAfterStockEdit();
+  } catch (err) {
+    toast('Gagal menghapus: ' + (err.message || err), true);
+  }
+}
+
 
 // ============================================================
 // POSTING JURNAL KOREKSI STOK (RPC post_stock_adjustment_journal)
