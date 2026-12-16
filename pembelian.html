@@ -82,6 +82,40 @@
       gap: 10px; font-size: 13px; margin-bottom: 12px;
     }
     .pb-detail-grid .k { font-size: 11px; color: #6b7280; }
+    /* v11.162 — blok "Perhitungan PPN" pada form PO (harga sudah termasuk PPN).
+       Hanya tampil saat centang "Harga satuan sudah termasuk PPN" aktif; isinya
+       murni administrasi pajak (DPP & PPN di dalam harga beli). */
+    .pb-ppn-calc {
+      border: 1px solid #bfdbfe; border-radius: 8px; overflow: hidden;
+      background: #fff; margin-top: 12px; max-width: 520px;
+    }
+    .pb-ppn-calc-head {
+      background: #eff6ff; color: #1e40af; font-weight: 600;
+      font-size: 13px; padding: 7px 12px;
+    }
+    .pb-ppn-calc-body {
+      padding: 10px 12px; font-size: 13px; color: #374151;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .pb-ppn-calc-row {
+      display: flex; justify-content: space-between; align-items: baseline;
+      gap: 12px; font-variant-numeric: tabular-nums;
+    }
+    .pb-ppn-calc-row.total {
+      border-top: 1px dashed #bfdbfe; margin-top: 3px; padding-top: 7px;
+      font-weight: 700; color: #1e40af;
+    }
+    .pb-ppn-calc-note { font-size: 11px; color: #6b7280; line-height: 1.5; }
+    /* v11.162 — badge harga include PPN (daftar & detail PO). */
+    .pb-incl-badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; background: #eff6ff; color: #1e40af;
+      border: 1px solid #bfdbfe; margin-left: 6px; white-space: nowrap;
+    }
+    @media (max-width: 640px) {
+      .pb-ppn-calc-row { flex-direction: column; gap: 2px; }
+      .pb-ppn-calc-row span:last-child { font-weight: 600; }
+    }
   </style>
 </head>
 <body>
@@ -201,6 +235,14 @@
               <label>PPN (%)</label>
               <input type="number" id="poPpn" step="0.01" min="0" value="11">
             </div>
+            <!-- v11.162 — harga satuan SUDAH termasuk PPN (supplier menagih bruto).
+                 Hanya untuk PO IDR; PO USD dipaksa tidak include. -->
+            <div class="form-row" style="grid-column:span 2;">
+              <label style="display:flex;align-items:center;gap:6px;font-weight:600;">
+                <input type="checkbox" id="poPpnIncluded" style="width:auto;margin:0;">
+                Harga satuan sudah termasuk PPN (include PPN)
+              </label>
+            </div>
             <div class="form-row" style="grid-column:span 2;">
               <label>Catatan</label>
               <input type="text" id="poNote" placeholder="Catatan PO (opsional)">
@@ -237,10 +279,42 @@
           </div>
 
           <div class="pb-sum">
-            <div>Subtotal: <span id="poSub">0</span></div>
-            <div>PPN: <span id="poPpnVal">0</span></div>
-            <div>Total PO: <span id="poTotal">0</span></div>
+            <div><span id="poSubLbl">Subtotal</span>: <span id="poSub">0</span></div>
+            <div><span id="poPpnLbl">PPN</span>: <span id="poPpnVal">0</span></div>
+            <div><span id="poTotalLbl">Total PO</span>: <span id="poTotal">0</span></div>
             <div>Dalam Rupiah: <span id="poTotalIdr">0</span></div>
+          </div>
+
+          <!-- v11.162 — blok "Perhitungan PPN" (hanya tampil saat include PPN).
+               Angka di sini murni administrasi pajak: DPP = nilai dibayar /
+               (1 + tarif), PPN = nilai dibayar - DPP. Nilai yang disimpan di
+               database dihitung ulang oleh _po_recalc() v11.162. -->
+          <div id="poPpnCalc" class="pb-ppn-calc" style="display:none;">
+            <div class="pb-ppn-calc-head">Perhitungan PPN (harga sudah termasuk PPN)</div>
+            <div class="pb-ppn-calc-body">
+              <div class="pb-ppn-calc-row">
+                <span>Nilai dibayar ke supplier (subtotal)</span>
+                <span id="poCalcGross">—</span>
+              </div>
+              <div class="pb-ppn-calc-row">
+                <span id="poCalcDppLbl">Dasar Pengenaan Pajak (DPP) = subtotal / (1 + tarif PPN)</span>
+                <span id="poCalcDpp">—</span>
+              </div>
+              <div class="pb-ppn-calc-row">
+                <span id="poCalcPpnLbl">PPN di dalam harga</span>
+                <span id="poCalcPpn">—</span>
+              </div>
+              <div class="pb-ppn-calc-row total">
+                <span>Total PO (DPP + PPN)</span>
+                <span id="poCalcTotal">—</span>
+              </div>
+              <div class="pb-ppn-calc-note">
+                Saat penerimaan barang, Persediaan (1-1300) masuk sebesar DPP dan
+                PPN Masukan (1-1400) sebesar bagian PPN; hutang supplier tetap
+                sebesar nilai dibayar. Selisih pembulatan 1 sen ditampung di PPN
+                supaya DPP + PPN = subtotal.
+              </div>
+            </div>
           </div>
 
           <div class="pb-note" id="poFormHint" style="display:none;"></div>
@@ -370,7 +444,7 @@
         </div>
 
         <div class="pb-sum">
-          <div>Total Terima: <span id="grnTotal">0</span></div>
+          <div><span id="grnTotalLbl">Total Terima</span>: <span id="grnTotal">0</span></div>
           <div>Dalam Rupiah: <span id="grnTotalIdr">0</span></div>
         </div>
 
@@ -414,6 +488,6 @@
   </div>
 
   <div class="toast" id="toast"></div>
-  <script type="module" src="./js/pembelian-page.js?v=11.140"></script>
+  <script type="module" src="./js/pembelian-page.js?v=11.162"></script>
 </body>
 </html>
