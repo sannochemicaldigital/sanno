@@ -1,8 +1,23 @@
 // js/pembelian-page.js
 // ============================================================
 // HALAMAN PEMBELIAN — Purchase Order + Penerimaan Barang (GRN)
-// Build: v11.72  (RPC: SQL-v11.70 skema, v11.71 PO, v11.72 GRN)
+// Build: v11.162  (RPC: SQL-v11.70 skema, v11.71 PO, v11.72 GRN,
+//                  v11.162 harga sudah termasuk PPN / include PPN)
 // Semua query lewat js/purchase.js (data layer). File ini hanya DOM.
+//
+// v11.162 — OPSI HARGA "SUDAH TERMASUK PPN" (include PPN)
+//   Checkbox #poPpnIncluded: harga satuan yang diketik = harga BRUTO (yang
+//   dibayar ke supplier), PPN dihitung DI DALAM harga:
+//     DPP      = round(subtotal / (1 + tarif), 2)
+//     PPN      = subtotal - DPP
+//     Total PO = subtotal (nilai dibayar = bruto)
+//   OPSI A (keputusan pemilik): subtotal PO = NILAI TAGIHAN BRUTO,
+//   ppn_amount_idr = bagian PPN di dalam harga, total_idr = subtotal_idr.
+//   RPC _po_recalc() v11.162 yang menyimpan angkanya; halaman ini hanya
+//   menampilkan. PO USD tidak boleh include (PPN impor dibayar terpisah).
+//   Saat GRN, server (receive_purchase_order v11.162) memecah nilai terima:
+//   Dr Persediaan 1-1300 = DPP, Dr PPN Masukan 1-1400 = bagian PPN,
+//   Cr Hutang 2-1100 = nilai bruto.
 // ============================================================
 import { requireAuth, logout, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
@@ -16,10 +31,10 @@ import {
   approvePurchaseOrder, rejectPurchaseOrder, cancelPurchaseOrder, deletePurchaseOrder,
   receivePurchaseOrder, listPurchaseReceipts,
   defaultReceiveLines, toReceivePayload
-} from './purchase.js?v=11.72';
+} from './purchase.js?v=11.162';
 
-console.log('[pembelian-page] build v11.72');
-document.body.dataset.build = 'v11.72';
+console.log('[pembelian-page] build v11.162');
+document.body.dataset.build = 'v11.162';
 
 // ============================================================
 // UTIL
@@ -128,6 +143,13 @@ function statusBadge(s) {
 function btn(act, label, cls) {
   return `<button type="button" class="btn ${cls} btn-xs" data-act="${act}">${esc(label)}</button>`;
 }
+// v11.162 — badge PO dengan harga yang sudah termasuk PPN.
+// Dipakai di daftar PO (kolom No. PO) dan judul detail PO.
+function includePpnBadge(flag) {
+  if (!flag) return '';
+  return '<span class="pb-incl-badge" title="Harga satuan sudah termasuk PPN '
+    + '(DPP + PPN = nilai dibayar)">INCL. PPN</span>';
+}
 
 // ============================================================
 // STATE
@@ -147,7 +169,8 @@ const state = {
   grnPoId: null,
   grnDetail: null,
   grnLines: [],
-  ppnDefault: 11
+  ppnDefault: 11,
+  ppnIncluded: false   // v11.162 — cermin checkbox #poPpnIncluded
 };
 
 // ============================================================
@@ -220,7 +243,9 @@ function bindEvents() {
   });
   document.getElementById('poCurrency').addEventListener('change', onCurrencyChange);
   document.getElementById('poPaymentType').addEventListener('change', updateFormHint);
-  document.getElementById('poPpn').addEventListener('input', recalcForm);
+  document.getElementById('poPpn').addEventListener('input', onPpnRateInput);
+  // v11.162 — centang "Harga satuan sudah termasuk PPN"
+  document.getElementById('poPpnIncluded').addEventListener('change', onPpnIncludedChange);
   document.getElementById('poRate').addEventListener('input', recalcForm);
   document.getElementById('poLines').addEventListener('input', recalcForm);
   document.getElementById('poLines').addEventListener('change', ev => {
@@ -370,7 +395,7 @@ function renderPOs(rows) {
     const cur = r.currency || 'IDR';
     const jurnal = r.invoice_no || r.last_journal_no || '—';
     return `<tr data-po="${r.po_id}" class="pb-click">
-      <td><b>${esc(r.po_no)}</b>
+      <td><b>${esc(r.po_no)}</b>${includePpnBadge(r.ppn_included)}
         <div class="pb-muted" style="font-size:11px;">${esc(r.created_by_name || '—')}</div></td>
       <td>${fmtDate(r.po_date)}</td>
       <td>${esc(r.partner_name || '—')}
@@ -509,6 +534,11 @@ function resetForm() {
   const ppn = document.getElementById('poPpn');
   ppn.disabled = false;
   ppn.value = state.ppnDefault;
+  // v11.162 — PO baru selalu mulai tanpa include PPN.
+  const incl = document.getElementById('poPpnIncluded');
+  incl.checked = false;
+  incl.disabled = false;
+  state.ppnIncluded = false;
   document.getElementById('poPaymentType').value = 'credit';
   document.getElementById('poNote').value = '';
   document.getElementById('poLines').innerHTML = '';
@@ -544,6 +574,12 @@ async function openForm(poId) {
       const ppn = document.getElementById('poPpn');
       ppn.value = d.header.currency === 'USD' ? 0 : Number(d.header.ppn_rate || 0) * 100;
       ppn.disabled = d.header.currency === 'USD';
+      // v11.162 — prefill centang include PPN dari PO tersimpan (PO USD
+      // selalu false dan checkbox dinonaktifkan).
+      const incl = document.getElementById('poPpnIncluded');
+      incl.checked = !!d.header.ppn_included && d.header.currency !== 'USD';
+      incl.disabled = d.header.currency === 'USD';
+      state.ppnIncluded = incl.checked;
       document.getElementById('poPaymentType').value = d.header.payment_type || 'credit';
       document.getElementById('poNote').value = d.header.note || '';
 
@@ -567,32 +603,81 @@ function onCurrencyChange() {
   const cur = document.getElementById('poCurrency').value;
   const rate = document.getElementById('poRate');
   const ppn = document.getElementById('poPpn');
+  const incl = document.getElementById('poPpnIncluded');
 
   if (cur === 'IDR') {
     rate.value = 1;
     rate.disabled = true;
     ppn.disabled = false;
     ppn.value = state.ppnDefault;
+    incl.disabled = false;                       // v11.162 — IDR boleh include PPN
   } else {
     rate.disabled = false;
     if (!numId(rate.value) || Number(rate.value) === 1) rate.value = '';
     ppn.value = 0;
     ppn.disabled = true;
+    // v11.162 — PO USD tidak boleh include PPN (PPN impor dibayar terpisah).
+    incl.checked = false;
+    incl.disabled = true;
+    state.ppnIncluded = false;
   }
   updateFormHint();
   recalcForm();
+}
+
+// v11.162 — tarif PPN diubah pengguna: bila tarif jadi 0/kosong, mode harga
+// sudah termasuk PPN otomatis dilepas (harga include tanpa tarif tidak
+// mengandung PPN; server juga menolak kombinasi ini).
+function onPpnRateInput() {
+  const ppnPct = Number(document.getElementById('poPpn').value) || 0;
+  const incl = document.getElementById('poPpnIncluded');
+  if (incl.checked && ppnPct <= 0) {
+    incl.checked = false;
+    state.ppnIncluded = false;
+  }
+  updateFormHint();
+  recalcForm();
+}
+
+// v11.162 — centang include PPN diubah pengguna.
+// Tarif PPN 0 ditolak: harga include tanpa tarif tidak ada PPN di dalamnya.
+function onPpnIncludedChange() {
+  const incl = document.getElementById('poPpnIncluded');
+  const cur = document.getElementById('poCurrency').value;
+  const ppnPct = Number(document.getElementById('poPpn').value) || 0;
+
+  if (incl.checked && cur === 'IDR' && ppnPct <= 0) {
+    incl.checked = false;
+    toast('Isi tarif PPN lebih dulu (lebih besar dari 0) sebelum mencentang include PPN', true);
+  }
+  state.ppnIncluded = incl.checked && cur === 'IDR';
+  updateFormHint();
+  recalcForm();
+}
+
+// v11.162 — apakah form PO sedang dalam mode harga sudah termasuk PPN?
+function isIncludePpnForm() {
+  const incl = document.getElementById('poPpnIncluded');
+  const cur = document.getElementById('poCurrency').value;
+  const ppnPct = Number(document.getElementById('poPpn').value) || 0;
+  return !!(incl && incl.checked) && cur === 'IDR' && ppnPct > 0;
 }
 
 function updateFormHint() {
   const el = document.getElementById('poFormHint');
   const cur = document.getElementById('poCurrency').value;
   const pay = document.getElementById('poPaymentType').value;
+  const incl = document.getElementById('poPpnIncluded').checked;
   const msgs = [];
   if (cur === 'USD') {
-    msgs.push('PO USD: PPN tidak dibebankan di PO, isi kurs sesuai invoice supplier. Hutang masuk akun 2-1101 dan pembelian cash dibayar dari rekening USD (1-1120).');
+    msgs.push('PO USD: PPN tidak dibebankan di PO, isi kurs sesuai invoice supplier. Hutang masuk akun 2-1101 dan pembelian cash dibayar dari rekening USD (1-1120). Opsi harga sudah termasuk PPN tidak tersedia untuk PO USD.');
   }
   if (pay === 'cash') {
     msgs.push('PO cash: saat penerimaan barang, sistem otomatis membuat pembayaran (PAY-*) — rekening kas/bank wajib dipilih di form penerimaan.');
+  }
+  // v11.162 — penjelasan mode harga sudah termasuk PPN.
+  if (incl && cur === 'IDR') {
+    msgs.push('Harga sudah termasuk PPN: harga satuan yang diketik = harga dibayar ke supplier. Sistem memecahnya menjadi DPP + PPN Masukan saat penerimaan barang; Persediaan (1-1300) masuk sebesar DPP dan hutang supplier tetap sebesar nilai dibayar.');
   }
   el.innerHTML = msgs.map(m => esc(m)).join('<br>');
   el.style.display = msgs.length ? 'block' : 'none';
@@ -603,6 +688,8 @@ function recalcForm() {
   const rate = cur === 'IDR' ? 1 : (numId(document.getElementById('poRate').value) || 0);
   const ppnPct = cur === 'IDR' ? (Number(document.getElementById('poPpn').value) || 0) : 0;
   const priceFn = cur === 'USD' ? numUsd : numId;
+  // v11.162 — mode harga sudah termasuk PPN (hanya IDR + tarif > 0).
+  const incl = isIncludePpnForm();
 
   let sub = 0;
   document.querySelectorAll('#poLines tr').forEach(tr => {
@@ -613,14 +700,49 @@ function recalcForm() {
     sub += line;
   });
 
-  const ppn = sub * ppnPct / 100;
-  const total = sub + ppn;
+  // v11.162 — dua mode:
+  //   normal  -> PPN = subtotal x tarif, total = subtotal + PPN (regresi v11.72)
+  //   include -> PPN dihitung DI DALAM harga (sama dengan _po_recalc v11.162):
+  //              DPP = round(subtotal / (1 + tarif), 2), PPN = subtotal - DPP,
+  //              total = subtotal (nilai dibayar ke supplier).
+  let dpp = sub;
+  let ppn = 0;
+  let total = sub;
+  if (incl) {
+    dpp = Math.round((sub / (1 + ppnPct / 100)) * 100) / 100;
+    ppn = Math.round((sub - dpp) * 100) / 100;
+    total = sub;
+  } else {
+    ppn = sub * ppnPct / 100;
+    total = sub + ppn;
+  }
   const totalIdr = cur === 'IDR' ? total : total * rate;
+
+  // v11.162 — label mengikuti mode (subtotal = bruto bila include).
+  document.getElementById('poSubLbl').textContent = incl ? 'Subtotal (sudah termasuk PPN)' : 'Subtotal';
+  document.getElementById('poPpnLbl').textContent = incl ? 'PPN (di dalam harga)' : 'PPN';
+  document.getElementById('poTotalLbl').textContent = incl ? 'Total PO (nilai dibayar)' : 'Total PO';
 
   document.getElementById('poSub').textContent = fmtMoney(sub, cur);
   document.getElementById('poPpnVal').textContent = fmtMoney(ppn, cur);
   document.getElementById('poTotal').textContent = fmtMoney(total, cur);
   document.getElementById('poTotalIdr').textContent = fmtMoney(totalIdr, 'IDR');
+
+  // v11.162 — blok "Perhitungan PPN" (hanya mode include).
+  const box = document.getElementById('poPpnCalc');
+  if (box) {
+    box.style.display = incl ? '' : 'none';
+    if (incl) {
+      document.getElementById('poCalcGross').textContent = fmtMoney(sub, cur);
+      document.getElementById('poCalcDpp').textContent = fmtMoney(dpp, cur);
+      document.getElementById('poCalcPpn').textContent = fmtMoney(ppn, cur);
+      document.getElementById('poCalcTotal').textContent = fmtMoney(total, cur);
+      document.getElementById('poCalcDppLbl').textContent =
+        `Dasar Pengenaan Pajak (DPP) = subtotal / (1 + ${ppnPct}%)`;
+      document.getElementById('poCalcPpnLbl').textContent =
+        `PPN ${ppnPct}% = ${ppnPct}% × DPP`;
+    }
+  }
 }
 
 
@@ -633,12 +755,17 @@ function buildPoPayload() {
     currency: cur,
     payment_type: document.getElementById('poPaymentType').value,
     ppn_rate: cur === 'IDR' ? (Number(document.getElementById('poPpn').value) || 0) / 100 : 0,
+    // v11.162 — harga satuan sudah termasuk PPN (hanya PO IDR; USD dipaksa false).
+    ppn_included: cur === 'IDR' && document.getElementById('poPpnIncluded').checked,
     note: document.getElementById('poNote').value.trim() || null,
     lines: []
   };
 
   if (!payload.po_date) throw new Error('Tanggal PO wajib diisi');
   if (!payload.partner_id) throw new Error('Supplier wajib dipilih');
+  if (payload.ppn_included && !(payload.ppn_rate > 0)) {
+    throw new Error('Harga include PPN hanya untuk PO yang dikenai PPN. Isi tarif PPN lebih dulu atau hilangkan centang include PPN.');
+  }
 
   if (cur === 'USD') {
     const rate = numId(document.getElementById('poRate').value);
@@ -724,7 +851,8 @@ function renderDetail(d) {
   const h = d.header || {};
   const cur = h.currency || 'IDR';
 
-  document.getElementById('poDetailTitle').textContent = 'Detail PO ' + (h.po_no || '');
+  document.getElementById('poDetailTitle').innerHTML =
+    'Detail PO ' + esc(h.po_no || '') + includePpnBadge(h.ppn_included);
 
   const info = [
     ['Supplier', `${esc(h.partner_code || '')} — ${esc(h.partner_name || '')}`],
@@ -733,13 +861,25 @@ function renderDetail(d) {
     ['Mata Uang', `${esc(cur)}${cur === 'USD' ? ' @ ' + fmtNum(h.exchange_rate, 2) : ''}`],
     ['Cara Bayar', h.payment_type === 'cash' ? 'Cash (bayar saat terima)' : 'Kredit (hutang)'],
     ['Status', statusBadge(h.status)],
-    ['PPN', cur === 'USD' ? 'Tidak dipungut di PO' : fmtNum(Number(h.ppn_rate || 0) * 100, 2) + ' %'],
+    // v11.162 — PO include PPN: tarif dicantumkan sebagai "sudah termasuk harga".
+    ['PPN', cur === 'USD'
+      ? 'Tidak dipungut di PO'
+      : fmtNum(Number(h.ppn_rate || 0) * 100, 2) + ' %' + (h.ppn_included ? ' — sudah termasuk harga' : '')],
     ['Total PO', fmtMoney(h.total, cur)],
     ['Dalam Rupiah', fmtMoney(h.total_idr, 'IDR')],
     ['Invoice Hutang', h.invoice_no ? `${esc(h.invoice_no)} (${esc(h.invoice_status || '')})` : '—'],
     ['Jatuh Tempo', fmtDate(h.invoice_due_date)],
     ['Dibuat / Disetujui', `${esc(h.created_by_name || '—')} / ${esc(h.approved_by_name || '—')}`]
   ];
+  // v11.162 — rincian include PPN dari ringkasan server (dpp_idr = total_idr - ppn).
+  if (h.ppn_included) {
+    const extra = [
+      ['DPP (Dasar Pengenaan Pajak)', fmtMoney(h.dpp_idr, 'IDR')],
+      ['PPN di dalam harga', fmtMoney(h.ppn_amount_idr, 'IDR')]
+    ];
+    const at = info.findIndex(([k]) => k === 'Dalam Rupiah');
+    if (at >= 0) info.splice(at + 1, 0, ...extra); else info.push(...extra);
+  }
   if (h.review_note) info.push(['Catatan Review', esc(h.review_note)]);
 
   const infoHtml = '<div class="pb-detail-grid">' + info.map(([k, v]) =>
@@ -845,6 +985,14 @@ async function openReceive(poId) {
     info.push(cash
       ? 'Cara bayar CASH — sistem otomatis membuat pembayaran (PAY-*) dari rekening yang dipilih.'
       : 'Cara bayar KREDIT — nilai penerimaan masuk hutang ' + (h.currency === 'USD' ? '2-1101' : '2-1100') + '.');
+    // v11.162 — PO harga sudah termasuk PPN: nilai terima = nilai BRUTO.
+    if (h.ppn_included) {
+      info.push('Harga sudah termasuk PPN — nilai terima di bawah adalah nilai BRUTO (yang dibayar ke supplier). '
+        + 'Server memecahnya: Persediaan 1-1300 sebesar DPP, PPN Masukan 1-1400 sebesar bagian PPN, '
+        + 'hutang ' + (h.currency === 'USD' ? '2-1101' : '2-1100') + ' sebesar nilai bruto. '
+        + 'PPN dihitung dari selisih kumulatif, jadi penerimaan bertahap tetap pas '
+        + '(contoh 111.000 → DPP 100.000 + PPN 11.000).');
+    }
     if (h.invoice_no) info.push('Invoice hutang berjalan: ' + h.invoice_no);
     if (h.period_locked) {
       info.push('PERIODE TERKUNCI — penerimaan akan ditolak server. Ubah tanggal terima ke periode terbuka.');
@@ -913,6 +1061,12 @@ function recalcGrn() {
   });
 
   const rate = cur === 'USD' ? Number(state.grnDetail?.header?.exchange_rate || 0) : 1;
+  // v11.162 — PO harga sudah termasuk PPN: nilai terima = nilai BRUTO.
+  const incl = !!state.grnDetail?.header?.ppn_included;
+  const totalLbl = document.getElementById('grnTotalLbl');
+  if (totalLbl) {
+    totalLbl.textContent = incl ? 'Total Terima (bruto, sudah termasuk PPN)' : 'Total Terima';
+  }
   document.getElementById('grnTotal').textContent = fmtMoney(total, cur);
   document.getElementById('grnTotalIdr').textContent = fmtMoney(total * rate, 'IDR');
 }
@@ -954,6 +1108,11 @@ async function saveGrn() {
       'status PO: ' + (STATUS_LABEL[res.status_po] || res.status_po || '—')
     ];
     if (res.payment_no) msg.push('pembayaran ' + res.payment_no);
+    // v11.162 — PO include PPN: PPN Masukan yang dibukukan pada GRN ini
+    // (selisih kumulatif dari RPC). state.grnDetail masih ada di baris ini.
+    if (state.grnDetail?.header?.ppn_included && res.ppn_idr != null) {
+      msg.push('PPN Masukan ' + fmtMoney(res.ppn_idr, 'IDR'));
+    }
     toast(msg.join(' • '));
 
     closeReceive();

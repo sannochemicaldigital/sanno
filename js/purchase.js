@@ -17,7 +17,7 @@ import { supabase } from './supabase-client.js';
 // return: [{ po_id, po_no, po_date, expected_date, status,
 //            partner_id, partner_code, partner_name,
 //            currency, exchange_rate, payment_type,
-//            subtotal, subtotal_idr, ppn_amount_idr, total, total_idr,
+//            subtotal, subtotal_idr, ppn_amount_idr, ppn_included, total, total_idr,
 //            line_count, qty_ordered, qty_received, received_pct,
 //            invoice_id, invoice_no, last_journal_no,
 //            created_by_name, submitted_by_name, approved_by_name,
@@ -39,8 +39,11 @@ export async function listPurchaseOrders({
 
 // return: { header, lines, receipts, summary }
 //   header.partner_name / invoice_no / period_locked dst
+//   header.ppn_included    -> v11.162 harga satuan sudah termasuk PPN
+//   header.dpp_idr         -> v11.162 total_idr - ppn_amount_idr
 //   lines[].qty_remaining  -> batas maksimal qty saat terima barang
 //   receipts[]             -> riwayat GRN + journal_no (PIN-*) + payment_id
+//   summary.ppn_included / summary.dpp_idr -> sama seperti header (v11.162)
 //   summary.can_edit / can_submit / can_approve / can_cancel / can_receive
 export async function getPurchaseOrder(poId) {
   const { data, error } = await supabase.rpc('get_purchase_order', { p_po_id: poId });
@@ -60,6 +63,12 @@ export async function getPurchaseOrder(poId) {
 //   exchange_rate: 16500,                   // wajib bila USD
 //   payment_type: 'credit' | 'cash',
 //   ppn_rate: 0.11,                         // hanya IDR; USD selalu 0
+//   ppn_included: false,                    // v11.162 — harga satuan sudah
+//                                           // termasuk PPN (hanya IDR; USD
+//                                           // dipaksa false; wajib ppn_rate > 0).
+//                                           // true -> subtotal & total_idr =
+//                                           // nilai dibayar (bruto),
+//                                           // ppn_amount_idr = PPN di dalamnya.
 //   note: '...',
 //   lines: [{ item_id, display_name, qty, qty_unit, unit_price, remark }]
 // }
@@ -137,6 +146,11 @@ export async function deletePurchaseOrder(poId) {
 //   bank_coa_code: '1-1101',                // WAJIB bila PO payment_type = cash
 //   lines: [{ po_line_id, qty }]            // qty <= qty_remaining (dicek server)
 // }
+// v11.162 — payload TIDAK berubah untuk PO harga sudah termasuk PPN. Server
+//   (receive_purchase_order v11.162) memecah nilai terima sendiri:
+//   Dr 1-1300 = DPP, Dr 1-1400 = bagian PPN (selisih kumulatif), Cr 2-1100 =
+//   nilai bruto; invoice hutang mencatat subtotal/total_idr = bruto dengan
+//   ppn_included = true.
 // return: { ok, receipt_id, receipt_no, receipt_date, po_id, po_no,
 //           status_po ('partial_received' | 'received'), currency, exchange_rate,
 //           total, total_idr,          // nilai GRN ini

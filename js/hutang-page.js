@@ -254,6 +254,7 @@ async function loadInvoices() {
     .select(`
       id, invoice_no, dev_date, due_date, currency, exchange_rate,
       subtotal, ppn_amount_idr, total_idr, total_usd, status,
+      ppn_included,
       partner:partners!inner(id, name)
     `, { count: 'exact' })
     .order('dev_date', { ascending: false })
@@ -282,7 +283,9 @@ function renderTable(rows) {
   }
   tbody.innerHTML = rows.map(r => `
     <tr data-id="${r.id}" style="cursor:pointer;">
-      <td data-label="Invoice No" style="font-family:monospace;font-size:12px;">${esc(r.invoice_no)}</td>
+      <td data-label="Invoice No" style="font-family:monospace;font-size:12px;">${esc(r.invoice_no)}${r.ppn_included
+        ? ' <span style="font-family:system-ui,sans-serif;display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;white-space:nowrap;" title="Harga sudah termasuk PPN — subtotal = nilai dibayar, PPN ada di dalam harga">INCL. PPN</span>'
+        : ''}</td>
       <td data-label="Vendor">${esc(r.partner?.name || '—')}</td>
       <td data-label="Dev Date">${fmtDate(r.dev_date)}</td>
       <td data-label="Due Date">${fmtDate(r.due_date)}</td>
@@ -304,7 +307,7 @@ function renderTable(rows) {
 async function loadSummary() {
   let q = supabase
     .from('purchase_invoices')
-    .select('subtotal, ppn_amount_idr, total_idr, total_usd, currency', { count: 'exact' });
+    .select('subtotal, ppn_amount_idr, total_idr, total_usd, currency, ppn_included', { count: 'exact' });
 
   q = await applyFilters(q);
 
@@ -313,9 +316,19 @@ async function loadSummary() {
 
   let subIdr = 0, subUsd = 0, ppn = 0, totalIdr = 0, totalUsd = 0;
   (data || []).forEach(r => {
-    if (r.currency === 'USD') { subUsd += Number(r.subtotal || 0); totalUsd += Number(r.total_usd || 0); }
-    else subIdr += Number(r.subtotal || 0);
-    ppn += Number(r.ppn_amount_idr || 0);
+    const sub = Number(r.subtotal || 0);
+    const ppnRow = Number(r.ppn_amount_idr || 0);
+    if (r.currency === 'USD') {
+      subUsd += sub;
+      totalUsd += Number(r.total_usd || 0);
+    } else if (r.ppn_included) {
+      // v11.162 — invoice harga sudah termasuk PPN: subtotal = nilai dibayar
+      // (bruto), jadi kartu "Subtotal" memakai DPP agar Subtotal + PPN = Total.
+      subIdr += Math.round((sub - ppnRow) * 100) / 100;
+    } else {
+      subIdr += sub;
+    }
+    ppn += ppnRow;
     totalIdr += Number(r.total_idr || 0);
   });
 
@@ -407,7 +420,15 @@ async function openDetail(invoiceId) {
   payBtn.style.display = bisaBayar ? 'inline-block' : 'none';
   payBtn.onclick = bisaBayar ? () => bayarDariDetail(inv) : null;
 
-  document.getElementById('detailTitle').textContent = `Invoice ${inv.invoice_no}`;
+  // v11.162 — invoice hasil PO harga sudah termasuk PPN:
+  //   subtotal & total_idr = nilai dibayar (bruto), ppn_amount_idr = PPN di dalamnya,
+  //   DPP = total_idr - ppn_amount_idr.
+  const inclInv = !!inv.ppn_included;
+  const dppIdr = Math.round((Number(inv.total_idr || 0) - Number(inv.ppn_amount_idr || 0)) * 100) / 100;
+
+  document.getElementById('detailTitle').innerHTML = 'Invoice ' + esc(inv.invoice_no) + (inclInv
+    ? ' <span style="display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;white-space:nowrap;vertical-align:middle;" title="Harga sudah termasuk PPN — subtotal = nilai dibayar, PPN ada di dalam harga">INCL. PPN</span>'
+    : '');
   headerEl.innerHTML = `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;background:#f9fafb;padding:12px;border-radius:8px;">
       <div><div style="font-size:11px;color:#6b7280;">Vendor</div><div style="font-weight:600;">${esc(inv.partner?.name || '—')}</div></div>
@@ -416,9 +437,10 @@ async function openDetail(invoiceId) {
       <div><div style="font-size:11px;color:#6b7280;">Terms</div><div>${inv.terms_days_actual} hari</div></div>
       <div><div style="font-size:11px;color:#6b7280;">Currency</div><div>${esc(inv.currency)}${inv.exchange_rate ? ' @ ' + fmt(inv.exchange_rate) : ''}</div></div>
       <div><div style="font-size:11px;color:#6b7280;">Status</div><div>${statusBadge(inv.status)}</div></div>
-      <div><div style="font-size:11px;color:#6b7280;">Subtotal</div><div style="font-weight:600;">${fmt(inv.subtotal)}</div></div>
-      <div><div style="font-size:11px;color:#6b7280;">PPN (IDR)</div><div>${fmt(inv.ppn_amount_idr)}</div></div>
+      <div><div style="font-size:11px;color:#6b7280;">${inclInv ? 'Subtotal (sudah termasuk PPN)' : 'Subtotal'}</div><div style="font-weight:600;">${fmt(inv.subtotal)}</div></div>
+      <div><div style="font-size:11px;color:#6b7280;">${inclInv ? 'PPN (di dalam harga)' : 'PPN (IDR)'}</div><div>${fmt(inv.ppn_amount_idr)}</div></div>
       <div><div style="font-size:11px;color:#6b7280;">Total IDR</div><div style="font-weight:600;color:#dc2626;">${fmt(inv.total_idr)}</div></div>
+      ${inclInv ? `<div><div style="font-size:11px;color:#6b7280;">DPP (IDR)</div><div>${fmt(dppIdr)}</div></div>` : ''}
       <div><div style="font-size:11px;color:#6b7280;">Total USD</div><div>${fmt(inv.total_usd)}</div></div>
       <div><div style="font-size:11px;color:#6b7280;">Clearing Cost (IDR)</div><div>${fmt(inv.clearing_cost_idr)}</div></div>
       ${inv.customs_note ? `<div style="grid-column:span 2;"><div style="font-size:11px;color:#6b7280;">Customs Note</div><div>${esc(inv.customs_note)}</div></div>` : ''}
