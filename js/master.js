@@ -9,18 +9,19 @@ import {
   setShipAddressActive, deleteShipAddress
 } from './partners.js?v=11.93.1';
 import { listItems, createItem, updateItemDetail,
-         suggestItemSku, isItemSkuUsed,
+         suggestItemSku, suggestItemSkuOptions, isItemSkuUsed,
          listItemPackagings, saveItemPackaging, setItemPackagingActive,
-         deleteItemPackaging, getItemUsage } from './items.js?v=11.134';
+         deleteItemPackaging, getItemUsage } from './items.js?v=11.161.0';
 import { listSalesCategories } from './sales-catalog.js?v=11.132';
 import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.134';
-console.log('[master] build v11.134 — kartu profil (drawer kanan) saat baris '
-  + 'Item/Partner diklik, termasuk sub-tabel Opsi Kemasan; form Edit item kini '
-  + 'mengubah nama, nama dokumen, min stok, dan kemasan (SKU & satuan terkunci).');
+document.body.dataset.build = '11.161.0';
+console.log('[master] build v11.161.0 — SKU item baru memakai NOMOR TERKECIL YANG '
+  + 'KOSONG (isi celah nomor) + dropdown "pilih next number"; kartu profil '
+  + '(drawer kanan) saat baris Item/Partner diklik, termasuk sub-tabel Opsi Kemasan; '
+  + 'form Edit item mengubah nama, nama dokumen, min stok, dan kemasan (SKU & satuan terkunci).');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -162,6 +163,18 @@ const canEdit = () =>
   document.getElementById('accountCancelBtn').addEventListener('click', cancelEditAccount);
   document.getElementById('itemCancelBtn').addEventListener('click', cancelEditItem);
 
+  // v11.161 — dropdown "pilih next number" SKU item (nomor terkecil yang kosong).
+  const itemSkuPickSel = document.getElementById('itemSkuPick');
+  if (itemSkuPickSel) {
+    itemSkuPickSel.addEventListener('change', onPickItemSkuNext);
+    const skuIn = document.querySelector('#form-item [name=sku]');
+    if (skuIn) {
+      skuIn.addEventListener('input', () => {
+        if ((itemSkuPickSel.value || '') !== (skuIn.value || '').trim()) itemSkuPickSel.value = '';
+      });
+    }
+  }
+
   // v11.93 — kartu "Lokasi Pengiriman" partner (satu customer, banyak alamat kirim)
   // Elemennya bisa belum ada kalau master.html masih versi lama (cache browser),
   // jadi semua dipasang dengan penjaga supaya halaman tidak ikut rusak.
@@ -226,6 +239,8 @@ async function prefillPartnerCode(force = false) {
   }
 }
 
+// v11.161 — SKU item baru = NOMOR TERKECIL YANG KOSONG (isi celah), dan
+// dropdown "pilih next number" diisi beberapa nomor kosong berikutnya.
 async function prefillItemSku() {
   if (state.editingItemId) return;
   const f = document.getElementById('form-item');
@@ -236,6 +251,32 @@ async function prefillItemSku() {
   } catch (err) {
     console.warn('[master] gagal membuat SKU otomatis:', err?.message || err);
   }
+  await fillItemSkuNextPick();
+}
+
+// v11.161 — isi dropdown "pilih next number" SKU di form Tambah Item.
+async function fillItemSkuNextPick() {
+  const sel = document.getElementById('itemSkuPick');
+  if (!sel) return;
+  try {
+    const opts = await suggestItemSkuOptions(8);
+    sel.innerHTML = '<option value="">— pilih next number —</option>'
+      + opts.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    sel.value = '';
+  } catch (err) {
+    console.warn('[master] gagal menyiapkan pilihan nomor SKU:', err?.message || err);
+  }
+}
+
+// v11.161 — memilih nomor dari dropdown langsung menimpa kotak SKU.
+function onPickItemSkuNext(e) {
+  const f = document.getElementById('form-item');
+  if (!f) return;
+  const val = (e.target.value || '').trim();
+  if (!val) return;
+  f.sku.value = val;
+  f.sku.placeholder = 'otomatis';
+  toast(`Nomor SKU ${val} dipilih`);
 }
 
 // ============================================================
@@ -884,6 +925,8 @@ function resetItemForm() {
   f.unit.disabled = false;
   f.unit.value = 'pcs';
   f.min_stock.value = 0;
+  const pick = document.getElementById('itemSkuPick');
+  if (pick) { pick.disabled = false; pick.value = ''; }   // v11.161
   document.getElementById('itemSubmitBtn').textContent = 'Simpan Item';
   document.getElementById('itemCancelBtn').style.display = 'none';
   document.getElementById('itemEditInfo').style.display = 'none';
@@ -909,6 +952,8 @@ async function startEditItem(id) {
     // Hanya SKU & satuan dasar yang dikunci saat edit.
     f.sku.disabled = true;
     f.unit.disabled = true;
+    const skuPick = document.getElementById('itemSkuPick');   // v11.161
+    if (skuPick) { skuPick.disabled = true; skuPick.value = ''; }
 
     state.editingItemId = id;
     document.getElementById('itemFormTitle').textContent = 'Edit Data Item';

@@ -8,7 +8,7 @@ import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 // v11.57.1 — pakai query versi supaya browser/edge tidak menyajikan items.js LAMA
 // (gejala: "does not provide an export named 'deleteItem'" = js/items.js belum ter-deploy).
-import { listItems, createItem, deleteItem, getItemUsage, suggestItemSku, isItemSkuUsed } from './items.js?v=11.80.1';
+import { listItems, createItem, deleteItem, getItemUsage, suggestItemSku, suggestItemSkuOptions, isItemSkuUsed } from './items.js?v=11.161.0';
 import { supabase } from './supabase-client.js';
 import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from './units.js';
 import {
@@ -18,7 +18,7 @@ import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.160.1';
+const BUILD = 'v11.161.0';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -220,6 +220,18 @@ const scFilter = { search: '', categoryId: '', visible: '' };
 
   if (perms.create)  document.getElementById('form-new-item').addEventListener('submit', onCreateItem);
   if (perms.stockIn) document.getElementById('form-stock-in').addEventListener('submit', onStockIn);
+
+  // v11.161 — dropdown "pilih next number" SKU (nomor terkecil yang kosong).
+  if (perms.create) {
+    const skuPickSel = document.getElementById('skuNextPick');
+    if (skuPickSel) skuPickSel.addEventListener('change', onPickSkuNext);
+    const skuInput = document.querySelector('#form-new-item [name=sku]');
+    if (skuInput && skuPickSel) {
+      skuInput.addEventListener('input', () => {
+        if ((skuPickSel.value || '') !== (skuInput.value || '').trim()) skuPickSel.value = '';
+      });
+    }
+  }
 
   // v11.80 — SKU untuk item baru langsung terisi nomor berurut berikutnya
   if (perms.create) await prefillItemSkuForm();
@@ -1137,7 +1149,9 @@ function optNum(v) {
 }
 
 // v11.80 — isi kotak SKU form item baru dengan nomor berurut yang belum
-// dipakai (SKU-051, ...). Nilainya tetap bisa diubah manual.
+// dipakai. Nilainya tetap bisa diubah manual.
+// v11.161 — nomor yang dipakai = NOMOR TERKECIL YANG KOSONG (isi celah), dan
+// dropdown "pilih next number" diisi beberapa nomor kosong berikutnya.
 async function prefillItemSkuForm() {
   const f = document.getElementById('form-new-item');
   if (!f || !f.sku) return;
@@ -1147,6 +1161,32 @@ async function prefillItemSkuForm() {
   } catch (err) {
     console.warn('[inventory-page] gagal membuat SKU otomatis:', err?.message || err);
   }
+  await fillSkuNextPick();
+}
+
+// v11.161 — isi dropdown "pilih next number" dengan beberapa nomor SKU kosong.
+// Memilih salah satu opsi langsung menimpa kotak SKU (tetap bisa diedit manual).
+async function fillSkuNextPick() {
+  const sel = document.getElementById('skuNextPick');
+  if (!sel) return;
+  try {
+    const opts = await suggestItemSkuOptions(8);
+    sel.innerHTML = '<option value="">— pilih next number —</option>'
+      + opts.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    sel.value = '';
+  } catch (err) {
+    console.warn('[inventory-page] gagal menyiapkan pilihan nomor SKU:', err?.message || err);
+  }
+}
+
+function onPickSkuNext(e) {
+  const f = document.getElementById('form-new-item');
+  if (!f || !f.sku) return;
+  const val = (e.target.value || '').trim();
+  if (!val) return;
+  f.sku.value = val;
+  f.sku.placeholder = 'otomatis';
+  toast(`Nomor SKU ${val} dipilih`);
 }
 
 async function onCreateItem(e) {

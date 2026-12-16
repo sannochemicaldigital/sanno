@@ -1,6 +1,6 @@
 // js/items.js
 import { supabase } from './supabase-client.js';
-import { suggestNextCode } from './code-seq.js?v=11.80.1';
+import { suggestNextCode, suggestCodeCandidates } from './code-seq.js?v=11.161.0';
 
 export async function listItems() {
   const { data, error } = await supabase
@@ -117,10 +117,21 @@ export async function listItemSkus() {
   return (data || []).map(r => r.sku);
 }
 
-// Usulan SKU berikutnya, mis. SKU terakhir SKU-050 -> "SKU-051".
+// v11.161 — seri SKU memakai NOMOR TERKECIL YANG KOSONG (isi celah nomor).
+// Contoh: terpakai SKU-001, SKU-002, SKU-004 -> usulan berikutnya SKU-003.
+// Kalau tidak ada celah -> SKU-005 (nomor terakhir + 1).
+const SKU_SEQ_OPTS = { prefix: 'SKU-', width: 3, mode: 'smallest' };
+
 export async function suggestItemSku() {
   const skus = await listItemSkus();
-  return suggestNextCode(skus, { prefix: 'SKU-', width: 3 });
+  return suggestNextCode(skus, SKU_SEQ_OPTS);
+}
+
+// v11.161 — beberapa pilihan nomor SKU berikutnya (untuk dropdown
+// "pilih next number" di form item baru). Urut dari nomor terkecil yang kosong.
+export async function suggestItemSkuOptions(count = 8) {
+  const skus = await listItemSkus();
+  return suggestCodeCandidates(skus, SKU_SEQ_OPTS, count);
 }
 
 // Cek SKU sudah dipakai item lain (tidak peka huruf besar/kecil).
@@ -143,8 +154,11 @@ export async function isItemSkuUsed(sku, excludeId = null) {
 //   * packaging_isi_ltr   = isi kemasan dalam ltr  (dipakai item satuan ltr)
 //   * nama_beli/nama_jual = nama alternatif pada dokumen pembelian/penjualan
 // Kolom stok & HPP tetap dipaksa 0 (syarat RLS `items_insert` untuk gudang).
-// v11.80 — SKU kosong diisi OTOMATIS berurut (SKU-051, ...). Bila dua user
-// menyimpan bersamaan dan bentrok UNIQUE (23505), SKU dibuat ulang sekali.
+// v11.80 — SKU kosong diisi OTOMATIS (nomor berurut yang belum dipakai). Bila
+// dua user menyimpan bersamaan dan bentrok UNIQUE (23505), SKU dibuat ulang
+// sekali.
+// v11.161 — nomor yang dipilih = NOMOR TERKECIL YANG KOSONG (isi celah, lihat
+// SKU_SEQ_OPTS di suggestItemSku).
 export async function createItem({
   sku, name, unit = 'pcs', min_stock = 0,
   nama_beli = null, nama_jual = null,

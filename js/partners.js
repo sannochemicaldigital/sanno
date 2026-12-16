@@ -1,6 +1,6 @@
 // js/partners.js
 import { supabase } from './supabase-client.js';
-import { suggestNextCode } from './code-seq.js?v=11.80.1';
+import { suggestNextCode } from './code-seq.js?v=11.161.0';
 
 // v11.77 — type 'both' = customer SEKALIGUS vendor (ada di production).
 // Halaman yang meminta 'customer' (Sales Order) atau 'vendor' (Hutang) WAJIB ikut
