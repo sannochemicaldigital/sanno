@@ -39,7 +39,11 @@
           <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
             <div class="form-row">
               <label>SKU <span style="font-weight:400;color:#6b7280;">(otomatis)</span></label>
-              <input name="sku" placeholder="otomatis, mis. SKU-001" required title="Terisi otomatis dengan nomor berurut yang belum dipakai. Boleh diubah manual.">
+              <input name="sku" placeholder="otomatis, mis. SKU-001" required title="Terisi otomatis dengan nomor terkecil yang belum dipakai. Boleh diubah manual.">
+              <select id="skuNextPick" title="Pilih nomor SKU berikutnya dari daftar (mulai dari nomor terkecil yang kosong)."
+                      style="margin-top:4px;font-size:12px;">
+                <option value="">— pilih next number —</option>
+              </select>
             </div>
             <div class="form-row">
               <label>Nama</label>
@@ -1121,6 +1125,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/inventory-page.js?v=11.160.1"></script>
+  <script type="module" src="./js/inventory-page.js?v=11.161.0"></script>
 </body>
 </html>
