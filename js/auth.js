@@ -22,9 +22,14 @@ import { installMobileTableLabels } from './mobile-labels.js';
 //   VERIFIKASI terhadap profiles.email_kontak. Alamat tujuan kirim tetap dari
 //   database, dan email yang salah tidak mengubah profil korban sama sekali.
 import { installProfileChip } from './profile-chip.js';
+// v11.161 - semua <select> bisa dicari: klik dropdown lalu ketik (b -> bu -> ...).
+// Dipasang di sini karena auth.js dimuat SEMUA halaman aplikasi.
+// Lihat js/searchable-select.js.
+import { installSearchableSelects } from './searchable-select.js?v=11.161';
 
 installMobileTableLabels();
 installProfileChip({ getAccount, getMyEmailContact, logout });
+installSearchableSelects();
 
 // Kebijakan password (selaras validasi server di SQL-v11.81)
 export const PASSWORD_MIN_LENGTH = 10;
