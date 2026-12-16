@@ -44,10 +44,10 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // punya banyak alamat kirim, mis. PT. SURYA SUPERPLAST SAKTI = C024 dengan
 // "Lokasi 1 - Central Bitung" & "Lokasi 2 - Mekar Jaya"). Disimpan lewat RPC
 // set_so_ship_address setelah draft tersimpan; kosong = alamat utama partner.
-// v11.94.1 — dropdown pelanggan kini punya KOTAK CARI (#partnerSearch):
-// daftar pelanggan ratusan baris sulit dicari dengan scroll. Kotak cari
-// menyaring opsi dropdown (kode / nama / nama di dokumen / telepon), Enter
-// memilih kalau hasilnya tepat satu. Nilai form tetap dari <select>.
+// v11.94.1 — dropdown pelanggan diberi kotak cari #partnerSearch (menyaring
+// opsi <select>). v11.162 — kotak cari itu DIHAPUS: dropdown kini bisa diketik
+// langsung lewat panel cari global js/searchable-select.js (dipasang
+// js/auth.js), jadi daftar opsi selalu lengkap tanpa kotak cari khusus.
 // v11.94.2 — setSOShipAddress diimpor DINAMIS (bukan statis) supaya halaman SO
 // tidak mati kalau js/sales-order.js di server masih versi lama.
 // v11.124 — FORM MATA UANG (SO USD). Form punya pilihan IDR/USD dan kurs
@@ -381,9 +381,8 @@ function updatePackHint(tr) {
       role: state.role,
       onToast: (msg) => toast(msg),
       onCreated: async (p) => {
-        // v11.94.1 — kosongkan kotak cari dulu supaya pelanggan baru (yang
-        // mungkin tidak cocok kata kunci terakhir) tetap muncul di dropdown.
-        clearPartnerSearch(true);
+        // v11.162 — loadMaster() membangun ulang daftar pelanggan LENGKAP
+        // (termasuk yang baru dibuat), lalu pelanggan baru langsung dipilih.
         await loadMaster();                    // dropdown memuat pelanggan baru
         const sel = document.getElementById('partnerSelect');
         if (sel) sel.value = String(p.id);     // langsung terpilih
@@ -510,13 +509,10 @@ async function loadMaster() {
 
   // v11.77 — partner type 'both' (customer & vendor) ikut tampil; diberi tanda
   // supaya user tahu partner itu juga terdaftar sebagai vendor.
-  // v11.94.1 — opsi dropdown dibangun lewat renderPartnerOptions() supaya kotak
-  // cari (#partnerSearch) bisa menyaring daftar tanpa menghapus pilihan aktif.
-  // Kata kunci yang sedang diketik dipertahankan saat daftar dimuat ulang.
+  // v11.162 — opsi dropdown selalu dibangun LENGKAP (tanpa kata kunci); panel
+  // cari global (js/searchable-select.js) yang menyaring saat diketik.
   const sel = document.getElementById('partnerSelect');
-  const searchEl = document.getElementById('partnerSearch');
-  renderPartnerOptions(searchEl ? searchEl.value : '');
-  bindPartnerSearch();
+  renderPartnerOptions();
 
   // v11.92 — dropdown sengaja memakai label pendek (kode — nama). Data yang
   // DICETAK (nama lengkap + 3 baris alamat + contact person) ditampilkan di
@@ -726,130 +722,28 @@ function partnerLabel(p) {
 }
 
 // ============================================================
-// v11.94.1 — PENCARIAN PELANGGAN
-// Dropdown pelanggan berisi ratusan baris sehingga sulit dicari dengan scroll.
-// Solusi: kotak cari #partnerSearch MENYARING opsi <select> (bukan membuat
-// dropdown baru), jadi nilai form, atribut `required`, dan kode simpan tidak
-// berubah sama sekali.
+// v11.162 — OPSI DROPDOWN PELANGGAN
+// Kotak cari terpisah (#partnerSearch, v11.94.1) sudah DIHAPUS karena dropdown
+// pelanggan kini bisa diketik langsung: panel cari global dari
+// js/searchable-select.js menyaring opsi <select> apa adanya (kode / nama —
+// sama dengan label yang tampil di dropdown). Jadi di sini cukup membangun
+// seluruh opsi; tidak ada lagi penyaringan dari halaman.
 // ============================================================
 
-// Normalisasi untuk pencarian: huruf kecil + buang aksen, supaya
-// "SURYA" / "surya" / "Súrya" sama-sama cocok.
-function normalizeSearch(s) {
-  return String(s ?? '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
-
-// Satu pelanggan cocok kalau SEMUA kata kunci muncul di kode/nama/nama dokumen/
-// telepon. Jadi "surya bitung" hanya menampilkan pelanggan yang cocok keduanya.
-function partnerMatchesQuery(p, qWords) {
-  if (!qWords.length) return true;
-  const hay = normalizeSearch([p.code, p.name, p.legal_name, p.phone].filter(Boolean).join(' '));
-  return qWords.every(w => hay.includes(w));
-}
-
-function partnerSearchWords(query) {
-  return normalizeSearch(query).split(/\s+/).filter(Boolean);
-}
-
-// Pelanggan yang lolos kata kunci saat ini (dipakai juga oleh tombol Enter).
-function filterPartners(query) {
-  const qWords = partnerSearchWords(query);
-  return state.partners.filter(p => partnerMatchesQuery(p, qWords));
-}
-
-function syncPartnerSearchClear() {
-  const input = document.getElementById('partnerSearch');
-  const btn = document.getElementById('partnerSearchClear');
-  if (!input || !btn) return;
-  btn.style.display = input.value ? 'block' : 'none';
-}
-
-// Bangun ulang opsi <select> sesuai kata kunci. Pilihan yang sedang aktif
-// SELALU dipertahankan walau tidak cocok kata kunci, supaya pelanggan pada
-// draft yang sedang diedit tidak hilang diam-diam.
-function renderPartnerOptions(query = '') {
+// Bangun ulang SELURUH opsi <select> pelanggan dari state.partners.
+// Pilihan yang sedang aktif dipertahankan (dipakai setelah loadMaster dan
+// setelah pelanggan baru dibuat lewat + Pelanggan Baru).
+function renderPartnerOptions() {
   const sel = document.getElementById('partnerSelect');
   if (!sel) return;
 
   const current = sel.value;
-  const list = filterPartners(query);
-
   let html = '<option value="">— pilih pelanggan —</option>';
-  if (current && !list.some(p => String(p.id) === current)) {
-    const cur = state.partnersById[current];
-    if (cur) html += `<option value="${cur.id}">${partnerLabel(cur)} • terpilih</option>`;
-  }
-  html += list.map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`).join('');
+  html += state.partners
+    .map(p => `<option value="${p.id}">${partnerLabel(p)}</option>`)
+    .join('');
   sel.innerHTML = html;
   sel.value = current;   // pertahankan pilihan lama kalau opsinya masih ada
-
-  const info = document.getElementById('partnerSearchInfo');
-  if (info) {
-    const total = state.partners.length;
-    if (!partnerSearchWords(query).length) {
-      info.textContent = total
-        ? `${total} pelanggan — ketik untuk menyaring`
-        : 'Belum ada pelanggan yang bisa dipilih.';
-    } else if (!list.length) {
-      info.innerHTML = `Tidak ada pelanggan cocok dengan “${esc(query.trim())}”.`;
-    } else if (list.length === 1) {
-      info.innerHTML = `1 pelanggan cocok — tekan <b>Enter</b> untuk memilih.`;
-    } else {
-      info.textContent = `${list.length} dari ${total} pelanggan cocok`;
-    }
-  }
-  syncPartnerSearchClear();
-}
-
-// Kosongkan kotak cari + tampilkan lagi seluruh daftar pelanggan.
-// Param `resetSelection = true` juga mengosongkan pilihan pelanggan (dipakai saat
-// form di-reset, saat draft dibuka lewat Ubah, dan setelah pelanggan baru dibuat).
-// Tombol × memakai default (false) supaya pilihan yang sudah dibuat tidak hilang.
-function clearPartnerSearch(resetSelection = false) {
-  const input = document.getElementById('partnerSearch');
-  if (input) input.value = '';
-  const sel = document.getElementById('partnerSelect');
-  // Pilihan dikosongkan SEBELUM render supaya opsi "• terpilih" milik pelanggan
-  // sebelumnya tidak tertinggal di daftar.
-  if (resetSelection && sel) sel.value = '';
-  renderPartnerOptions('');
-}
-
-// Satu kali pasang event: ketik = saring, Enter = pilih kalau hasilnya satu,
-// Escape = bersihkan, tombol × = bersihkan.
-function bindPartnerSearch() {
-  const input = document.getElementById('partnerSearch');
-  if (input && !input.dataset.searchBound) {
-    input.addEventListener('input', () => renderPartnerOptions(input.value));
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();   // jangan men-submit form SO
-        const sel = document.getElementById('partnerSelect');
-        if (!sel) return;
-        const list = filterPartners(input.value);
-        if (list.length === 1 && sel.value !== String(list[0].id)) {
-          sel.value = String(list[0].id);
-          sel.dispatchEvent(new Event('change'));
-        }
-      } else if (e.key === 'Escape') {
-        input.value = '';
-        renderPartnerOptions('');
-      }
-    });
-    input.dataset.searchBound = '1';
-  }
-  const clearBtn = document.getElementById('partnerSearchClear');
-  if (clearBtn && !clearBtn.dataset.searchBound) {
-    clearBtn.addEventListener('click', () => {
-      clearPartnerSearch();
-      const input2 = document.getElementById('partnerSearch');
-      if (input2) input2.focus();
-    });
-    clearBtn.dataset.searchBound = '1';
-  }
 }
 
 // ============================================================
@@ -1475,9 +1369,6 @@ function recalcTotals() {
 // ============================================================
 function resetForm() {
   document.getElementById('form-so').reset();
-  // v11.94.1 — form.reset() mengosongkan kotak cari, tetapi opsi dropdown
-  // masih tersaring; bangun ulang supaya seluruh pelanggan tampil lagi.
-  clearPartnerSearch(true);
   document.querySelector('[name=so_date]').value = new Date().toISOString().slice(0, 10);
   document.getElementById('soLines').innerHTML = '';
   state.lineCount = 0;
@@ -1727,9 +1618,6 @@ async function onEdit(soId) {
 
     const f = document.getElementById('form-so');
     f.so_date.value = so.so_date;
-    // v11.94.1 — buang sisa kata kunci pencarian pelanggan supaya opsi dropdown
-    // lengkap lagi sebelum nilai pelanggan draft ini dipasang.
-    clearPartnerSearch(true);
     f.partner_id.value = so.partner_id;
     // v11.89 — pelanggan SO ini bisa saja sudah tidak ada di daftar relasi
     // sales (dropdown dibatasi sales_partners). Tetap tampilkan supaya draft
