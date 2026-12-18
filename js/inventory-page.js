@@ -18,7 +18,7 @@ import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.161.0';
+const BUILD = 'v11.161.1';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -1327,6 +1327,23 @@ async function onDeleteItem(itemId, sku, btn) {
 async function onStockIn(e) {
   e.preventDefault();
   if (!perms.stockIn) { toast('Tidak ada akses stok masuk', true); return; }
+  // v11.161.1 — peringatan (non-blocking) aturan pemakaian Stok Masuk:
+  // fasilitas ini kurang relevan bila barang masuk sudah diinput dengan cara normal
+  // melalui pembelian; untuk sementara hanya untuk barang pelengkap gudang yang
+  // didapatkan melalui pembelian tunai dengan uang Kas Gudang (1-1004).
+  // Confirm ditaruh SEBELUM tombol di-disable supaya tombol tidak nyangkut disabled.
+  const okLanjut = confirm(
+    '⚠ Peringatan: fasilitas Stok Masuk kurang relevan bila barang masuk sudah diinput\n'
+    + 'dengan cara normal melalui pembelian. Untuk sementara, hanya boleh dipakai untuk\n'
+    + 'barang pelengkap gudang yang didapatkan melalui prosedur pembelian tunai dengan\n'
+    + 'menggunakan uang Kas Gudang (1-1004).\n\n'
+    + 'Pembelian barang dagang normal dicatat melalui halaman Pembelian.\n\n'
+    + 'Tetap lanjut menambah stok?'
+  );
+  if (!okLanjut) {
+    toast('Dibatalkan — pembelian normal dicatat lewat halaman Pembelian');
+    return;
+  }
   const f = e.target;
   const btn = document.getElementById('stockInBtn');
   btn.disabled = true;
