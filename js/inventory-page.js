@@ -8,7 +8,7 @@ import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 // v11.57.1 — pakai query versi supaya browser/edge tidak menyajikan items.js LAMA
 // (gejala: "does not provide an export named 'deleteItem'" = js/items.js belum ter-deploy).
-import { listItems, createItem, deleteItem, getItemUsage, suggestItemSku, suggestItemSkuOptions, isItemSkuUsed } from './items.js?v=11.161.0';
+import { listItems, createItem, deleteItem, getItemUsage, suggestItemSku, suggestItemSkuOptions, isItemSkuUsed } from './items.js?v=11.166.0';
 import { supabase } from './supabase-client.js';
 import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from './units.js';
 import {
@@ -18,7 +18,7 @@ import { initBlendingTab } from './blending-page.js?v=11.151.1';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.161.1';
+const BUILD = 'v11.166.1';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -1230,7 +1230,6 @@ async function onCreateItem(e) {
       unit: unitVal,
       min_stock: Number(f.min_stock.value) || 0,
       nama_beli: (f.nama_beli?.value || '').trim() || null,
-      nama_jual: (f.nama_jual?.value || '').trim() || null,
       packaging_nama: packNama,
       packaging_isi_kg: isiKg,
       packaging_isi_ltr: isiLtr
@@ -4143,15 +4142,14 @@ function renderScRows() {
   tbody.innerHTML = scRows.map(r => {
     const id = Number(r.item_id);
     const visible = r.is_sales_visible !== false;
-    const namaUtama = r.nama_jual ? r.nama_jual : r.item_name;
-    const namaKedua = (r.nama_jual && r.nama_jual !== r.item_name) ? r.item_name : '';
+    // v11.166 — katalog selalu memakai nama item (nama_jual hanya arsip).
+    const namaUtama = r.item_name;
     return `
     <tr style="${visible ? '' : 'background:#fff7ed;'}">
       <td><input type="checkbox" data-sc-item="${id}" ${scSelected.has(id) ? 'checked' : ''}></td>
       <td style="font-family:monospace;font-size:12px;">${esc(r.sku)}</td>
       <td>
         <div style="font-weight:600;">${esc(namaUtama)}</div>
-        ${namaKedua ? `<div style="font-size:12px;color:#6b7280;">${esc(namaKedua)}</div>` : ''}
       </td>
       <td>${r.unit ? esc(r.unit) : '—'}</td>
       <td>${r.category_name ? esc(r.category_name) : '<span style="color:#9ca3af;">Tanpa kategori</span>'}</td>

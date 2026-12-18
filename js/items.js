@@ -52,9 +52,11 @@ export async function updateItemName(id, name) {
 // PERMISSION `inventory.item.edit` -> akun non-admin pemegang izin akan kena
 // 403 kalau menulis tabel langsung.
 //
-// RPC `update_item_master` (SQL/SQL-v11.134) HANYA menulis:
-//   name, nama_beli, nama_jual, min_stock,
+// RPC `update_item_master` (SQL/SQL-v11.134 + SQL/SQL-v11.166) HANYA menulis:
+//   name, nama_beli, min_stock,
 //   packaging_nama, packaging_isi_kg, packaging_isi_ltr
+// v11.166 — nama_jual TIDAK dikirim & TIDAK diubah lagi (fitur "nama di
+// dokumen jual" dihentikan; nilai lama disimpan sebagai arsip oleh DB).
 // Kolom berikut TIDAK pernah dikirim dari sini:
 //   sku              -> referensi dokumen & cetakan,
 //   unit             -> satuan dasar; arti angka stok/HPP lama bergantung ini,
@@ -66,7 +68,7 @@ export async function updateItemName(id, name) {
 // Nilai kosong / 0 dikirim sebagai null (= tidak dikemas).
 export async function updateItemDetail({
   id, name,
-  nama_beli = null, nama_jual = null,
+  nama_beli = null,
   min_stock = 0,
   packaging_nama = null,
   packaging_isi_kg = null, packaging_isi_ltr = null
@@ -85,7 +87,6 @@ export async function updateItemDetail({
     p_item_id: Number(id),
     p_name: clean,
     p_nama_beli: String(nama_beli ?? '').trim() || null,
-    p_nama_jual: String(nama_jual ?? '').trim() || null,
     p_min_stock: num(min_stock) ?? 0,
     p_packaging_nama: String(packaging_nama ?? '').trim() || null,
     p_packaging_isi_kg: num(packaging_isi_kg),
@@ -95,7 +96,7 @@ export async function updateItemDetail({
   if (error) {
     const msg = String(error.message || '');
     if (error.code === 'PGRST202' || /could not find the function|does not exist/i.test(msg)) {
-      throw new Error('RPC update_item_master belum ada di database. Jalankan SQL/SQL-v11.134-edit-item-lengkap.sql dulu.');
+      throw new Error('RPC update_item_master belum ada di database. Jalankan SQL/SQL-v11.134-edit-item-lengkap.sql lalu SQL/SQL-v11.166-edit-item-tanpa-nama-jual.sql.');
     }
     if (error.code === '42501' || error.code === 'PGRST301' || /permission denied|Ditolak:/i.test(msg)) {
       throw new Error('Ditolak database: akun Anda tidak berhak mengubah data item (butuh izin "inventory.item.edit" / role admin+).');
@@ -152,7 +153,8 @@ export async function isItemSkuUsed(sku, excludeId = null) {
 //   * packaging_nama      = label kemasan ("Drum", "Jerigen" ...)
 //   * packaging_isi_kg    = isi kemasan dalam kg   (dipakai item satuan kg)
 //   * packaging_isi_ltr   = isi kemasan dalam ltr  (dipakai item satuan ltr)
-//   * nama_beli/nama_jual = nama alternatif pada dokumen pembelian/penjualan
+//   * nama_beli = nama alternatif pada dokumen pembelian
+//     (v11.166: nama_jual dihentikan — jual nama lain lewat item baru + Blending)
 // Kolom stok & HPP tetap dipaksa 0 (syarat RLS `items_insert` untuk gudang).
 // v11.80 — SKU kosong diisi OTOMATIS (nomor berurut yang belum dipakai). Bila
 // dua user menyimpan bersamaan dan bentrok UNIQUE (23505), SKU dibuat ulang
@@ -161,7 +163,7 @@ export async function isItemSkuUsed(sku, excludeId = null) {
 // SKU_SEQ_OPTS di suggestItemSku).
 export async function createItem({
   sku, name, unit = 'pcs', min_stock = 0,
-  nama_beli = null, nama_jual = null,
+  nama_beli = null,
   packaging_nama = null, packaging_isi_kg = null, packaging_isi_ltr = null
 }) {
   const payload = {
@@ -173,7 +175,6 @@ export async function createItem({
     avg_cost: 0,        // WAJIB 0 untuk gudang
     is_active: true,
     nama_beli: nama_beli || null,
-    nama_jual: nama_jual || null,
     packaging_nama: packaging_nama || null,
     packaging_isi_kg: packaging_isi_kg ?? null,
     packaging_isi_ltr: packaging_isi_ltr ?? null

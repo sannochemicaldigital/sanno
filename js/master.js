@@ -11,17 +11,16 @@ import {
 import { listItems, createItem, updateItemDetail,
          suggestItemSku, suggestItemSkuOptions, isItemSkuUsed,
          listItemPackagings, saveItemPackaging, setItemPackagingActive,
-         deleteItemPackaging, getItemUsage } from './items.js?v=11.161.0';
+         deleteItemPackaging, getItemUsage } from './items.js?v=11.166.0';
 import { listSalesCategories } from './sales-catalog.js?v=11.132';
 import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.161.0';
-console.log('[master] build v11.161.0 — SKU item baru memakai NOMOR TERKECIL YANG '
-  + 'KOSONG (isi celah nomor) + dropdown "pilih next number"; kartu profil '
-  + '(drawer kanan) saat baris Item/Partner diklik, termasuk sub-tabel Opsi Kemasan; '
-  + 'form Edit item mengubah nama, nama dokumen, min stok, dan kemasan (SKU & satuan terkunci).');
+document.body.dataset.build = '11.166.1';
+console.log('[master] build v11.166.1 — v11.166: field "Nama di Dokumen Jual" dihapus; '
+  + 'tampilan "Jual:" & "Nama jual lama" dihapus; pencarian pakai SKU/nama/nama beli/kemasan; '
+  + 'edit item = nama, nama dokumen beli, min stok, kemasan.');
 
 function toast(msg, isError = false) {
   const el = document.getElementById('toast');
@@ -855,10 +854,10 @@ async function renderItems() {
 function paintItems() {
   const tb = document.getElementById('tbody-items');
   const q = searchQuery('search-items');
-  // v11.132 — pencarian juga mencakup nama beli/jual & label kemasan lama,
-  // supaya item bisa ditemukan lewat nama yang dipakai saat menjual.
+  // v11.132 — pencarian juga mencakup nama beli & label kemasan lama.
+  // v11.166 — nama_jual tidak lagi dicari (fitur nama jual dihentikan).
   const rows = state.items.filter(i => matchesQuery(q, [
-    i.sku, i.name, i.unit, i.nama_beli, i.nama_jual, i.packaging_nama
+    i.sku, i.name, i.unit, i.nama_beli, i.packaging_nama
   ]));
   setCount('count-items', rows.length, state.items.length, 'item');
 
@@ -894,7 +893,7 @@ function paintItems() {
 // SKU tetap TERKUNCI: dipakai sebagai referensi dokumen & cetakan.
 // Satuan dasar juga TERKUNCI: angka stok, HPP, dan isi kemasan lama dihitung
 // dalam satuan ini; mengubahnya membuat laporan & kartu stok lama salah baca.
-// Yang boleh diubah: nama, nama dokumen beli/jual, min stok, dan kemasan
+// Yang boleh diubah: nama, nama dokumen beli, min stok, dan kemasan
 // (label + isi kg/ltr). Stok & HPP tidak pernah dikirim dari form ini.
 function packNum(v) {
   const s = String(v ?? '').trim().replace(',', '.');
@@ -908,7 +907,6 @@ function itemPayloadFromForm(f) {
   return {
     name: f.name.value.trim(),
     nama_beli: f.nama_beli.value.trim() || null,
-    nama_jual: f.nama_jual.value.trim() || null,
     min_stock: packNum(f.min_stock.value) ?? 0,
     packaging_nama: f.packaging_nama.value.trim() || null,
     packaging_isi_kg: packNum(f.packaging_isi_kg.value),
@@ -944,7 +942,6 @@ async function startEditItem(id) {
     f.unit.value = it.unit || 'pcs';
     f.min_stock.value = Number(it.min_stock) || 0;
     f.nama_beli.value = it.nama_beli || '';
-    f.nama_jual.value = it.nama_jual || '';
     f.packaging_nama.value = it.packaging_nama || '';
     f.packaging_isi_kg.value = it.packaging_isi_kg ?? '';
     f.packaging_isi_ltr.value = it.packaging_isi_ltr ?? '';
@@ -961,7 +958,7 @@ async function startEditItem(id) {
     document.getElementById('itemCancelBtn').style.display = 'inline-block';
     document.getElementById('itemEditInfo').style.display = 'block';
     document.getElementById('itemEditInfo').textContent =
-      `Mode edit: ${it.sku} — nama, nama dokumen, min stok, dan kemasan bisa diubah. `
+      `Mode edit: ${it.sku} — nama, nama dokumen beli, min stok, dan kemasan bisa diubah. `
       + `SKU & satuan dasar terkunci (${it.unit || 'pcs'}).`;
 
     f.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1059,16 +1056,13 @@ function pfBadge(text, jenis = '') {
   return `<span class="pf-badge ${jenis}">${esc(text)}</span>`;
 }
 
-// Nama item di daftar: kalau nama jual/nama beli berbeda, tampilkan sebagai
-// baris kecil supaya kelihatan produk itu dijual dengan nama lain.
+// Nama item di daftar: kalau nama beli berbeda, tampilkan sebagai baris kecil
+// supaya kelihatan produk itu dibeli dengan nama lain.
+// v11.166 — baris "Jual: ..." DIHAPUS (nama_jual hanya arsip, tidak dipakai UI).
 function itemNameHtml(i) {
-  const jual = String(i.nama_jual ?? '').trim();
   const beli = String(i.nama_beli ?? '').trim();
   let extra = '';
-  if (jual && jual !== String(i.name ?? '').trim()) {
-    extra += `<div style="font-size:12px;color:#6b7280;margin-top:2px;">Jual: ${esc(jual)}</div>`;
-  }
-  if (beli && beli !== jual) {
+  if (beli && beli !== String(i.name ?? '').trim()) {
     extra += `<div style="font-size:12px;color:#9ca3af;margin-top:2px;">Beli: ${esc(beli)}</div>`;
   }
   return esc(i.name) + extra;
@@ -1192,7 +1186,6 @@ function itemCardHtml(it) {
         ${pfRow('SKU', esc(it.sku))}
         ${pfRow('Nama', esc(it.name))}
         ${pfRow('Nama beli', it.nama_beli ? esc(it.nama_beli) : '')}
-        ${pfRow('Nama jual lama', it.nama_jual ? esc(it.nama_jual) : '')}
         ${pfRow('Satuan dasar', esc(unit))}
         ${pfRow('Status', aktifBadge)}
       </dl>

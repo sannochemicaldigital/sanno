@@ -9,7 +9,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.136';
+const BUILD = 'v11.166';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -25,7 +25,9 @@ console.info('[piutang-page] build ' + BUILD +
   ' · v11.112.1: kolom "No. Urut SO" di tab Invoice Baru (nomor DO lama memakai' +
   ' counter terpisah do_seq — generator DO baru sudah sepadan, SQL-v11.112)' +
   ' · v11.136: tombol "📝 Catatan" di tab Invoice Baru (izin invoice.note,' +
-  ' RPC set_invoice_note — tercetak di blok Catatan invoice)');
+  ' RPC set_invoice_note — tercetak di blok Catatan invoice)' +
+  ' · v11.166: select baris invoice lama tidak lagi mengambil items.nama_jual' +
+  ' (fitur nama di dokumen jual dihentikan; nama tampil = items.name)');
 
 
 // ============================================================
@@ -469,7 +471,7 @@ async function openDetail(invoiceId) {
 
   const { data: lines, error: e2 } = await supabase
     .from('historical_invoice_lines')
-    .select(`*, item:items!inner(sku, name, nama_jual)`)
+    .select(`*, item:items!inner(sku, name)`)
     .eq('invoice_id', invoiceId)
     .order('line_no');
 

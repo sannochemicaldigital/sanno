@@ -332,7 +332,7 @@ async function openDetail(invoiceId) {
   const { data: lines, error: e2 } = await supabase
     .from('historical_invoice_lines')
     .select(`
-      *, item:items!inner(sku, name, nama_jual)
+      *, item:items!inner(sku, name)
     `)
     .eq('invoice_id', invoiceId)
     .order('line_no');
