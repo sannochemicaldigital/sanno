@@ -16,7 +16,8 @@
     <nav class="nav" id="mainNav"></nav>
 
     <div class="card">
-      <!-- Tab: Sales Order & Payment Request (badge = jumlah yang menunggu) -->
+      <!-- Tab: Sales Order, Payment Request, & Pembelian/PO
+           (badge = jumlah yang menunggu; v11.167 tambah tab Pembelian) -->
       <div class="tabs" id="approvalTabs">
         <button type="button" class="active" data-tab="so">
           Sales Order <span class="tab-badge" id="badgeSo" style="display:none;">0</span>
@@ -24,16 +25,20 @@
         <button type="button" data-tab="pr">
           Payment Request <span class="tab-badge" id="badgePr" style="display:none;">0</span>
         </button>
+        <button type="button" data-tab="po">
+          Pembelian <span class="tab-badge" id="badgePo" style="display:none;">0</span>
+        </button>
       </div>
 
       <div id="approvalModeInfo" style="padding:12px;background:#eef2ff;border-radius:8px;margin-bottom:16px;font-size:13px;"></div>
       <div id="approvalList"></div>
       <div id="prApprovalList" style="display:none;"></div>
+      <div id="poApprovalList" style="display:none;"></div>
     </div>
   </div>
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/approval-page.js?v=11.140"></script>
+  <script type="module" src="./js/approval-page.js?v=11.167"></script>
 </body>
 </html>
