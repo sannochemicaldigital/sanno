@@ -5,15 +5,22 @@ import { hasPermission } from './permissions.js';
 import {
   listPendingApprovals, approveSO, rejectSO, voidSO, getSOLines,
   listPendingPaymentRequests, getPRDetail,
-  approvePaymentRequest, rejectPaymentRequest
-} from './approval.js';
+  approvePaymentRequest, rejectPaymentRequest,
+  listPendingPurchaseOrders, getPODetail,
+  approvePurchaseOrder, rejectPurchaseOrder,
+  getApprovalBadges
+} from './approval.js?v=11.167';
 import { getVendorRequestInfo } from './payment-request.js';
 
 // v11.133 — reject SO mengembalikan status ke DRAFT (bisa diedit & diajukan
 // ulang oleh sales); lihat SQL-v11.133. Label PPN tetap seperti v11.126.
 // v11.137 — badge/panel SO harga include PPN (sales_orders.ppn_included):
 // tarif PPN dihitung terhadap DPP (grand total - PPN), bukan total_amount.
-const BUILD = 'v11.137';
+// v11.167 — tab ke-3 "Pembelian": daftar PO berstatus pending_approval,
+// panel detail PO (termasuk DPP/PPN include PPN & kurs USD), tombol
+// Setujui/Tolak. Data dari RPC pembelian v11.71/v11.73 (js/purchase.js),
+// badge menu & tab dari get_approval_badges() (SQL/SQL-v11.167).
+const BUILD = 'v11.167';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -135,16 +142,68 @@ function fmtDateTime(ts) {
   try { return new Date(ts).toLocaleString('id-ID'); } catch { return String(ts); }
 }
 
-let currentRole = null;
-let myUserId = null;    // id user login — aturan maker-checker PR
-let currentMode = 'supervisor_only';
-let perms = { approve: false, reject: false, void: false, prView: false, prApprove: false };
+// ============================================================
+// v11.167 — FORMAT & BADGE KHUSUS PURCHASE ORDER (PO)
+// Gaya mengikuti js/pembelian-page.js: USD ditulis "US$ 1.234,56",
+// IDR "Rp 1.234"; badge INCL. PPN berbentuk pill inline style.
+// ============================================================
+function poCur(po) {
+  const c = String(po?.currency || 'IDR').trim().toUpperCase();
+  return c === 'USD' ? 'USD' : 'IDR';
+}
+function fmtPoMoney(n, cur = 'IDR') {
+  const v = Number(n || 0);
+  if (String(cur || 'IDR').trim().toUpperCase() === 'USD') {
+    return 'US$ ' + v.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  return 'Rp ' + v.toLocaleString('id-ID');
+}
+// v11.162 — PO dengan harga satuan sudah termasuk PPN (purchase_orders.ppn_included).
+function poIncludePpnBadge(flag) {
+  if (!flag) return '';
+  return ' <span style="font-family:system-ui,sans-serif;display:inline-block;'
+    + 'padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;'
+    + 'background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;'
+    + 'white-space:nowrap;vertical-align:middle;" '
+    + 'title="Harga satuan sudah termasuk PPN — PPN ada di dalam harga">INCL. PPN</span>';
+}
+function poPaymentLabel(pt) {
+  return pt === 'cash' ? 'Cash (bayar saat terima)' : 'Kredit (hutang)';
+}
+// Label singkat PO untuk dialog confirm/prompt.
+function poLabel(po) {
+  if (!po?.po_no) return 'PO ini';
+  const cur = poCur(po);
+  if (cur !== 'USD') return String(po.po_no);
+  const usd = Number(po.total || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
+  return `${po.po_no} (US$ ${usd} @ ${fmtKurs(po.exchange_rate)})`;
+}
+// Maker-checker PO: true bila PO dibuat ATAU diajukan oleh user login.
+// Superadmin tetap boleh menyetujui PO sendiri (aturan RPC v11.71).
+function isMyOwnPO(header) {
+  if (!header || !myUserId) return false;
+  if (currentRole === 'superadmin') return false;
+  const uid = String(myUserId);
+  return String(header.created_by || '') === uid || String(header.submitted_by || '') === uid;
+}
 
-// Tab aktif: 'so' (Sales Order) atau 'pr' (Payment Request)
+let currentRole = null;
+let myUserId = null;    // id user login — aturan maker-checker PR & PO
+let currentMode = 'supervisor_only';
+let perms = {
+  approve: false, reject: false, void: false,
+  prView: false, prApprove: false,
+  poView: false, poApprove: false     // v11.167 — pembelian (PO)
+};
+
+// Tab aktif: 'so' (Sales Order), 'pr' (Payment Request), 'po' (Pembelian/PO)
 let activeTab = 'so';
 let soRows = [];        // baris SO terakhir yang dimuat
 let prRows = [];        // baris Payment Request terakhir yang dimuat
+let poRows = [];        // baris PO pending_approval terakhir yang dimuat
+let poBadgeCount = 0;   // angka badge tab Pembelian (dari RPC badge, sudah maker-checker)
 const prCache = {};     // { prId: { header, lines, summary } }
+const poCache = {};     // { poId: { header, lines, receipts, summary } }
 
 // Cache lines per SO: { soId: { loading, lines, error } }
 const linesCache = {};
@@ -165,11 +224,19 @@ const linesCache = {};
   perms.void    = await hasPermission('sales.order.void');
   perms.prView = await hasPermission('finance.payment_request.view');
   perms.prApprove = await hasPermission('finance.payment_request.approve');
+  // v11.167 — izin pembelian (PO): lihat daftar & approve/reject PO.
+  perms.poView = await hasPermission('purchase.order.view');
+  perms.poApprove = await hasPermission('purchase.order.approve');
 
   // Tab Payment Request hanya untuk yang punya izin lihat / approve PR.
   if (!perms.prView && !perms.prApprove) {
     const tabPr = document.querySelector('#approvalTabs button[data-tab="pr"]');
     if (tabPr) tabPr.style.display = 'none';
+  }
+  // Tab Pembelian hanya untuk yang punya izin lihat / approve PO.
+  if (!perms.poView && !perms.poApprove) {
+    const tabPo = document.querySelector('#approvalTabs button[data-tab="po"]');
+    if (tabPo) tabPo.style.display = 'none';
   }
 
   currentMode = await getSetting('so_approval_mode') || 'supervisor_only';
@@ -187,7 +254,7 @@ const linesCache = {};
 })();
 
 // ============================================================
-// TAB: Sales Order / Payment Request
+// TAB: Sales Order / Payment Request / Pembelian (PO)
 // ============================================================
 function wireTabs() {
   document.querySelectorAll('#approvalTabs button[data-tab]').forEach(btn => {
@@ -196,12 +263,13 @@ function wireTabs() {
 }
 
 function showTab(tab) {
-  activeTab = tab === 'pr' ? 'pr' : 'so';
+  activeTab = tab === 'pr' ? 'pr' : (tab === 'po' ? 'po' : 'so');
   document.querySelectorAll('#approvalTabs button[data-tab]').forEach(b => {
     b.classList.toggle('active', b.dataset.tab === activeTab);
   });
   document.getElementById('approvalList').style.display = activeTab === 'so' ? '' : 'none';
   document.getElementById('prApprovalList').style.display = activeTab === 'pr' ? '' : 'none';
+  document.getElementById('poApprovalList').style.display = activeTab === 'po' ? '' : 'none';
   document.getElementById('approvalModeInfo').style.display = activeTab === 'so' ? '' : 'none';
 }
 
@@ -215,11 +283,15 @@ function setTabBadge(id, n) {
 function updateTabBadges() {
   setTabBadge('badgeSo', soRows.filter(s => s.status === 'pending_approval').length);
   setTabBadge('badgePr', prRows.length);
+  // v11.167 — badge PO memakai hasil RPC badge (maker-checker sudah dihitung:
+  // PO buat/ajukan sendiri tidak dihitung). Bila SQL-v11.167 belum dieksekusi,
+  // pakai jumlah baris agar badge tetap informatif.
+  setTabBadge('badgePo', poBadgeCount);
 }
 
-// Muat ulang SO + PR, segarkan badge tab & badge menu nav.
+// Muat ulang SO + PR + PO, segarkan badge tab & badge menu nav.
 async function refreshAll() {
-  await Promise.all([renderList(), loadPRList()]);
+  await Promise.all([renderList(), loadPRList(), loadPOList()]);
   updateTabBadges();
   try {
     await renderNav(document.getElementById('mainNav'), 'approval');
@@ -825,3 +897,342 @@ async function onRejectPR(prId) {
     toast('Gagal menolak: ' + (err.message || err), true);
   }
 }
+
+
+// ============================================================
+// TAB PEMBELIAN (PO) — daftar PO pending_approval + setujui/tolak
+// v11.167 — data dari RPC list_purchase_orders (SQL-v11.73) lewat
+// js/approval.js -> js/purchase.js; badge dari get_approval_badges().
+// ============================================================
+async function loadPOList() {
+  const wrap = document.getElementById('poApprovalList');
+  if (!wrap) return;
+  if (!perms.poView && !perms.poApprove) {
+    poRows = []; poBadgeCount = 0;
+    wrap.innerHTML = '';
+    return;
+  }
+  if (!perms.poView) {
+    poRows = []; poBadgeCount = 0;
+    wrap.innerHTML = '<div style="color:#6b7280;font-size:13px;">Anda tidak punya izin melihat pembelian (purchase.order.view).</div>';
+    return;
+  }
+  wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Memuat...</div>';
+  try {
+    poRows = await listPendingPurchaseOrders();
+    // Badge tab = angka RPC badge (maker-checker sudah dihitung), fallback
+    // jumlah baris bila SQL-v11.167 belum dieksekusi.
+    try {
+      const b = await getApprovalBadges();
+      poBadgeCount = b.purchase_orders_supported ? b.purchase_orders : poRows.length;
+    } catch (e) {
+      poBadgeCount = poRows.length;
+    }
+    renderPOList();
+  } catch (err) {
+    poRows = []; poBadgeCount = 0;
+    wrap.innerHTML = `<div style="color:#b91c1c;font-size:13px;">
+      Gagal memuat pembelian (PO): ${esc(err.message || err)}<br>
+      <span style="font-size:12px;color:#6b7280;">Pastikan SQL/SQL-v11.70, SQL/SQL-v11.71,
+      dan SQL/SQL-v11.73 (list_purchase_orders) sudah dieksekusi di Supabase serta
+      Anda punya izin purchase.order.view.</span>
+    </div>`;
+  }
+}
+
+function renderPOList() {
+  const wrap = document.getElementById('poApprovalList');
+  if (!wrap) return;
+
+  if (!poRows.length) {
+    wrap.innerHTML = '<div style="color:#9ca3af;font-size:13px;">Tidak ada PO yang menunggu persetujuan.</div>';
+    return;
+  }
+
+  wrap.innerHTML = poRows.map(po => {
+    const cur = poCur(po);
+    const actions = [
+      `<button class="btn btn-secondary" style="padding:6px 12px;font-size:12px;" data-po-detail="${po.po_id}">📋 Lihat detail</button>`
+    ];
+    if (perms.poApprove) {
+      actions.push(`<button class="btn btn-primary" style="padding:6px 12px;font-size:12px;" data-po-approve="${po.po_id}">Setujui</button>`);
+      actions.push(`<button class="btn btn-danger" style="padding:6px 12px;font-size:12px;" data-po-reject="${po.po_id}">Tolak</button>`);
+    }
+    const kurs = cur === 'USD'
+      ? `<div style="color:#6b7280;font-size:11px;white-space:nowrap;">@ ${fmtKurs(po.exchange_rate)} · ${fmt(po.total_idr)}</div>`
+      : '';
+    return `
+      <div class="journal-list-item" data-po-id="${po.po_id}">
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div>
+            <b>${esc(po.po_no)}</b>${poIncludePpnBadge(po.ppn_included)}
+            <span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase;margin-left:4px;">menunggu approval</span><br>
+            <span style="font-size:13px;">${esc(po.partner_name || '—')} · ${esc(po.payment_type === 'cash' ? 'Cash' : 'Kredit')}</span><br>
+            <span style="font-size:12px;color:#6b7280;">Dibuat: ${esc(po.created_by_name || '—')}${po.submitted_by_name ? ' · Diajukan: ' + esc(po.submitted_by_name) : ''}</span>
+          </div>
+          <div style="text-align:right;font-size:13px;">
+            <div style="font-weight:600;">${fmtPoMoney(po.total, cur)}</div>
+            ${kurs}
+            <div style="color:#6b7280;font-size:12px;">${fmtDate(po.po_date)}</div>
+            <div style="color:#6b7280;font-size:12px;">${Number(po.line_count || 0)} baris</div>
+          </div>
+        </div>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          ${actions.join('')}
+          ${perms.poApprove ? '' : '<span style="font-size:12px;color:#6b7280;">Mode lihat saja — butuh izin purchase.order.approve untuk menyetujui.</span>'}
+        </div>
+        <div class="po-detail-panel" data-po-panel="${po.po_id}" style="display:none;margin-top:10px;"></div>
+      </div>`;
+  }).join('');
+
+  wrap.querySelectorAll('[data-po-approve]').forEach(btn => {
+    btn.addEventListener('click', () => onApprovePO(Number(btn.dataset.poApprove)));
+  });
+  wrap.querySelectorAll('[data-po-reject]').forEach(btn => {
+    btn.addEventListener('click', () => onRejectPO(Number(btn.dataset.poReject)));
+  });
+  wrap.querySelectorAll('[data-po-detail]').forEach(btn => {
+    btn.addEventListener('click', () => togglePODetail(Number(btn.dataset.poDetail), btn));
+  });
+}
+
+
+// ============================================================
+// DETAIL PO — header + baris PO
+// ============================================================
+async function togglePODetail(poId, btn) {
+  const panel = document.querySelector(`[data-po-panel="${poId}"]`);
+  if (!panel) return;
+
+  if (panel.style.display !== 'none') {
+    panel.style.display = 'none';
+    btn.textContent = '📋 Lihat detail';
+    return;
+  }
+
+  panel.style.display = 'block';
+  btn.textContent = '▼ Tutup detail';
+
+  if (poCache[poId]) {
+    renderPODetailPanel(panel, poCache[poId]);
+    applyOwnPoGuard(panel, poCache[poId]);
+    return;
+  }
+
+  panel.innerHTML = '<div style="color:#9ca3af;font-size:12px;padding:6px 0;">Memuat detail...</div>';
+
+  try {
+    const res = await getPODetail(poId);
+    poCache[poId] = res;
+    renderPODetailPanel(panel, res);
+    applyOwnPoGuard(panel, res);
+  } catch (err) {
+    panel.innerHTML = `<div style="color:#b91c1c;font-size:12px;">Gagal load detail: ${esc(err.message || err)}</div>`;
+  }
+}
+
+// Maker-checker: setelah detail termuat, tombol Setujui/Tolak pada kartu
+// dilepas bila PO dibuat ATAU diajukan oleh user login (kecuali superadmin).
+// Daftar PO (RPC v11.73) tidak mengirim created_by uuid, jadi kepastian
+// diambil dari header PO di RPC detail.
+function applyOwnPoGuard(panel, res) {
+  const h = res?.header || {};
+  if (!isMyOwnPO(h)) return;
+  const card = panel.closest('[data-po-id]');
+  if (!card) return;
+  card.querySelectorAll('[data-po-approve],[data-po-reject]').forEach(b => b.remove());
+  if (card.querySelector('.po-own-note')) return;
+  const note = document.createElement('span');
+  note.className = 'po-own-note';
+  note.style.cssText = 'font-size:12px;color:#b45309;';
+  note.textContent = 'Dibuat/diajukan oleh Anda — tidak bisa menyetujui PO sendiri (maker-checker).';
+  const btnDetail = card.querySelector('[data-po-detail]');
+  if (btnDetail) btnDetail.insertAdjacentElement('afterend', note);
+}
+
+
+
+function renderPODetailPanel(panel, res) {
+  const h = res?.header || {};
+  const lines = res?.lines || [];
+  const cur = poCur(h);
+  const money = n => fmtPoMoney(n, cur);
+
+  // v11.162 — PO harga sudah termasuk PPN: approver melihat DPP & PPN yang
+  // "tersembunyi" di dalam harga sebelum menyetujui.
+  const includeBanner = h.ppn_included
+    ? `<div style="background:#dbeafe;color:#1e40af;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.6;">
+        <b>HARGA SUDAH TERMASUK PPN</b> — total PO ${money(h.total)} adalah nilai yang
+        dibayar ke supplier. Rincian pajaknya: DPP <b>${fmt(h.dpp_idr)}</b>
+        + PPN <b>${fmt(h.ppn_amount_idr)}</b> = total <b>${fmt(h.total_idr)}</b>.
+        Harga satuan di bawah ini sudah termasuk PPN.
+      </div>`
+    : '';
+
+  // PO USD: approver wajib sadar kurs yang dipakai jurnal penerimaan barang.
+  const usdBanner = cur === 'USD'
+    ? `<div style="background:#eef2ff;color:#312e81;padding:8px 10px;border-radius:6px;margin-bottom:8px;font-size:12px;line-height:1.7;">
+        <b>Mata uang: USD</b> · Kurs transaksi <b>${fmtKurs(h.exchange_rate)}</b>
+        · Total <b>${money(h.total)}</b> · Setara rupiah <b>${fmt(h.total_idr)}</b>
+        <div style="font-size:11px;color:#4338ca;">Harga di bawah ini dalam USD.
+        Penerimaan barang (GRN) memakai kurs ini untuk nilai rupiah (base) jurnal.</div>
+      </div>`
+    : '';
+
+  const info = [
+    ['Supplier', `${esc(h.partner_code || '')} — ${esc(h.partner_name || '')}`],
+    ['Tanggal PO', fmtDate(h.po_date)],
+    ['Perkiraan Datang', fmtDate(h.expected_date)],
+    ['Mata Uang', `${esc(cur)}${cur === 'USD' ? ' @ ' + fmtNum(h.exchange_rate) : ''}`],
+    ['Cara Bayar', esc(poPaymentLabel(h.payment_type))],
+    ['PPN', cur === 'USD'
+      ? 'Tidak dipungut di PO'
+      : fmtNum(Number(h.ppn_rate || 0) * 100) + ' %' + (h.ppn_included ? ' — sudah termasuk harga' : '')],
+    ['Total PO', fmtPoMoney(h.total, cur)],
+    ['Dalam Rupiah', fmt(h.total_idr)]
+  ];
+  if (h.ppn_included) {
+    const at = info.findIndex(([k]) => k === 'Dalam Rupiah');
+    const extra = [
+      ['DPP (Dasar Pengenaan Pajak)', fmt(h.dpp_idr)],
+      ['PPN di dalam harga', fmt(h.ppn_amount_idr)]
+    ];
+    if (at >= 0) info.splice(at + 1, 0, ...extra); else info.push(...extra);
+  }
+  if (h.note) info.push(['Catatan', esc(h.note)]);
+  if (h.review_note) info.push(['Catatan Review', esc(h.review_note)]);
+  info.push(['Dibuat / Diajukan', `${esc(h.created_by_name || '—')} / ${esc(h.submitted_by_name || '—')}`]);
+  if (h.submitted_at) info.push(['Diajukan pada', esc(fmtDateTime(h.submitted_at))]);
+
+  const infoHtml = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));'
+    + 'gap:6px 14px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;'
+    + 'padding:8px 10px;margin-bottom:8px;font-size:12px;color:#374151;">'
+    + info.map(([k, v]) =>
+        `<div><div style="color:#6b7280;font-size:11px;">${esc(k)}</div><div>${v}</div></div>`
+      ).join('')
+    + '</div>';
+
+  const rows = lines.map(l => `
+    <tr>
+      <td data-label="#" style="padding:6px 4px;font-size:12px;text-align:right;color:#6b7280;">${l.line_no ?? ''}</td>
+      <td data-label="Item" style="padding:6px 4px;font-size:12px;">
+        <b>${esc(l.item_sku || '')}</b> — ${esc(l.display_name || l.item_name || '')}
+        ${l.remark ? `<div style="font-size:11px;color:#6b7280;">${esc(l.remark)}</div>` : ''}
+      </td>
+      <td data-label="Qty" style="padding:6px 4px;font-size:12px;text-align:right;">${fmtNum(l.qty)}</td>
+      <td data-label="Satuan" style="padding:6px 4px;font-size:12px;">${esc(l.qty_unit || '')}</td>
+      <td data-label="Harga" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${money(l.unit_price)}</td>
+      <td data-label="Jumlah" style="padding:6px 4px;font-size:12px;text-align:right;font-family:'Courier New',monospace;">${money(l.line_total)}</td>
+    </tr>`).join('');
+
+  panel.innerHTML = `
+    ${includeBanner}
+    ${usdBanner}
+    ${infoHtml}
+    ${!lines.length
+      ? '<div style="color:#9ca3af;font-size:12px;">Tidak ada baris PO.</div>'
+      : `<div class="scroll-head">
+      <table style="width:100%;border-collapse:collapse;background:#fff;border-radius:6px;overflow:hidden;">
+        <thead>
+          <tr style="background:#f3f4f6;">
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">#</th>
+            <th style="padding:6px 4px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Item</th>
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Qty</th>
+            <th style="padding:6px 4px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Satuan</th>
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Harga</th>
+            <th style="padding:6px 4px;text-align:right;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Jumlah</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`}`;
+}
+
+
+
+// ============================================================
+// APPROVE / REJECT PURCHASE ORDER (v11.167)
+// RPC: approve_purchase_order(p_po_id, p_note) / reject_purchase_order(p_po_id, p_reason)
+// (SQL-v11.71). Maker-checker ditegakkan server; UI menolak lebih awal.
+// ============================================================
+async function onApprovePO(poId) {
+  if (!perms.poApprove) { toast('Tidak ada akses approve pembelian', true); return; }
+  const row = poRows.find(r => Number(r.po_id) === Number(poId)) || {};
+
+  // Detail dipakai untuk maker-checker (created_by / submitted_by) & ringkasan.
+  let d = poCache[poId];
+  if (!d) {
+    try {
+      d = await getPODetail(poId);
+      poCache[poId] = d;
+    } catch (err) {
+      toast('Gagal memuat detail PO: ' + (err.message || err), true);
+      return;
+    }
+  }
+  const h = d?.header || {};
+  if (isMyOwnPO(h)) {
+    toast('PO ini Anda buat/ajukan sendiri — maker-checker: harus disetujui user lain.', true);
+    return;
+  }
+
+  const cur = poCur(h);
+  const total = cur === 'USD'
+    ? `${fmtPoMoney(h.total, 'USD')} = ${fmt(h.total_idr)} (kurs ${fmtKurs(h.exchange_rate)})`
+    : fmtPoMoney(h.total, 'IDR');
+  const catatanPpn = h.ppn_included
+    ? `\nHarga SUDAH termasuk PPN: DPP ${fmt(h.dpp_idr)} + PPN ${fmt(h.ppn_amount_idr)} = ${fmt(h.total_idr)}.`
+    : '';
+  const msg = `Setujui PO ${poLabel(h || row)}?\n\n`
+    + `Supplier: ${h.partner_name || row.partner_name || '—'}\n`
+    + `Total: ${total}`
+    + catatanPpn
+    + `\n\nCatatan approval (opsional):`;
+  const note = window.prompt(msg, '');
+  if (note === null) return;
+  try {
+    await approvePurchaseOrder(poId, note.trim() || null);
+    toast('✓ PO ' + (h.po_no || row.po_no || '') + ' disetujui — siap diterima gudang');
+    delete poCache[poId];
+    await refreshAll();
+  } catch (err) {
+    toast('Gagal menyetujui PO: ' + (err.message || err), true);
+  }
+}
+
+async function onRejectPO(poId) {
+  if (!perms.poApprove) { toast('Tidak ada akses menolak pembelian', true); return; }
+  const row = poRows.find(r => Number(r.po_id) === Number(poId)) || {};
+
+  let d = poCache[poId];
+  if (!d) {
+    try {
+      d = await getPODetail(poId);
+      poCache[poId] = d;
+    } catch (err) {
+      toast('Gagal memuat detail PO: ' + (err.message || err), true);
+      return;
+    }
+  }
+  const h = d?.header || {};
+  if (isMyOwnPO(h)) {
+    toast('PO ini Anda buat/ajukan sendiri — maker-checker: harus ditolak/disetujui user lain.', true);
+    return;
+  }
+
+  const reason = window.prompt(
+    `Alasan menolak PO ${poLabel(h || row)} (wajib):\n\n` +
+    'PO akan berstatus Ditolak dan pembuat dapat memperbaiki & mengajukan ulang.'
+  );
+  if (reason === null) return;
+  if (!reason.trim()) { toast('Alasan penolakan wajib diisi', true); return; }
+  try {
+    await rejectPurchaseOrder(poId, reason.trim());
+    toast('✓ PO ' + (h.po_no || row.po_no || '') + ' ditolak');
+    delete poCache[poId];
+    await refreshAll();
+  } catch (err) {
+    toast('Gagal menolak PO: ' + (err.message || err), true);
+  }
+}
+

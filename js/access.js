@@ -169,8 +169,10 @@ export async function renderNav(navEl, activePage = null) {
     if (pageOk && permOk) allowed.push(m);
   }
 
-  // Badge notifikasi Approval = jumlah SO pending + PR submitted.
-  // Sumber RPC get_approval_badges() (SQL/SQL-v11.54.2-pr-admin-approval.sql).
+  // Badge notifikasi Approval = jumlah SO pending + PR submitted + PO pending
+  // (v11.167 — purchase_orders.status = 'pending_approval').
+  // Sumber RPC get_approval_badges() (SQL/SQL-v11.54.2-pr-admin-approval.sql,
+  // diperluas SQL/SQL-v11.167-approval-pembelian-badge.sql -> kunci total).
   // Bila RPC belum ada / error → badge tidak ditampilkan, menu tetap normal.
   let approvalBadge = 0;
   if (allowed.some(m => m.page === 'approval')) {
