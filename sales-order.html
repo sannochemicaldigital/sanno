@@ -177,8 +177,7 @@
               <!-- v11.91 — data-label = judul kolom yang tampil di HP
                    (<=640px, <thead> disembunyikan oleh css/style.css). -->
               <tr class="so-line-placeholder">
-                <td data-label="Item"><select disabled><option>— pilih item —</option></select>
-                  <div class="line-display-preview">Cetak: —</div></td>
+                <td data-label="Item"><select disabled><option>— pilih item —</option></select></td>
                 <td data-label="Satuan"><select disabled><option>—</option></select>
                   <div class="line-pack-hint">—</div></td>
                 <td class="num" data-label="Qty"><input type="number" disabled placeholder="0" style="text-align:right;"></td>
@@ -337,15 +336,8 @@
       background: #f9fafb;
       opacity: 0.7;
     }
-    /* v11.88 — nama yang akan tercetak + hitungan kemasan per baris */
-    .so-line-table .line-display-preview {
-      margin-top: 3px;
-      font-size: 11px;
-      line-height: 1.35;
-      color: #4b5563;
-      word-break: break-word;
-    }
-    .so-line-table .line-display-preview.is-alias { color: #075985; }
+    /* v11.88 — hitungan kemasan per baris
+       (v11.166: .line-display-preview dihapus — nama cetak = nama item) */
     .so-line-table .line-pack-hint {
       margin-top: 3px;
       font-size: 10px;
@@ -382,8 +374,7 @@
       .so-line-table td::before { flex: 0 0 auto; min-width: 92px; }
       .so-line-table td > input,
       .so-line-table td > select { flex: 1 1 0; min-width: 0; font-size: 13px; padding: 7px 8px; }
-      /* Keterangan "Cetak:" dan hitungan kemasan: satu baris penuh di bawah field */
-      .so-line-table .line-display-preview,
+      /* Hitungan kemasan: satu baris penuh di bawah field */
       .so-line-table .line-pack-hint {
         flex: 1 0 100%; margin-top: 0; text-align: left;
       }
@@ -392,6 +383,6 @@
     }
   </style>
 
-  <script type="module" src="./js/sales-order-page.js?v=11.162"></script>
+  <script type="module" src="./js/sales-order-page.js?v=11.166"></script>
 </body>
 </html>
