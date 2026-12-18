@@ -620,7 +620,40 @@ async function renderSalesPartners() {
     const availableCustomers = customers.filter(c => !relatedPartnerIds.has(Number(c.id)));
     const canAdd = availableCustomers.length > 0;
 
-    let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
+    // v11.168 — opsi dropdown pelanggan diambil dari availableCustomers
+    // (hanya yang belum punya relasi). Bila tidak ada sisa, dropdown dan
+    // tombol dinonaktifkan supaya tidak bisa menambah relasi ganda.
+    const custOptionsHtml = canAdd
+      ? '<option value="">— pilih pelanggan —</option>'
+        + availableCustomers.map(c =>
+            `<option value="${c.id}">${esc(c.code ? `${c.code} — ${c.name}` : c.name)}</option>`
+          ).join('')
+      : '<option value="">— semua pelanggan sudah punya relasi —</option>';
+
+    // v11.168.1 — form Tambah Relasi dipindah ke ATAS daftar relasi
+    // (permintaan pemilik: tidak perlu scroll melewati tabel yang panjang).
+    const formHtml = `
+      <div style="margin-bottom:16px;padding:12px;background:#f9fafb;border-radius:8px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+          <select id="newSalesId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
+            <option value="">— pilih sales —</option>
+            ${salesUsers.map(u => `<option value="${u.id}">${esc(u.full_name || u.email)}</option>`).join('')}
+          </select>
+          <select id="newPartnerId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;"
+                  ${canAdd ? '' : 'disabled'}>
+            ${custOptionsHtml}
+          </select>
+        </div>
+        <button class="btn btn-primary" style="padding:8px 14px;font-size:13px;" id="saveRelationBtn"
+                ${canAdd ? '' : 'disabled'}>Tambah Relasi</button>
+        <div style="margin-top:8px;font-size:12px;color:#6b7280;">
+          ${canAdd
+            ? `Menampilkan ${availableCustomers.length} pelanggan yang belum punya relasi (dari ${customers.length} customer aktif).`
+            : 'Semua customer aktif sudah punya relasi sales.'}
+        </div>
+      </div>`;
+
+    let html = formHtml + '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
     html += '<thead><tr style="background:#f9fafb;">'
           + '<th style="padding:8px;text-align:left;">Sales</th>'
           + '<th style="padding:8px;text-align:left;">Pelanggan</th>'
@@ -643,37 +676,6 @@ async function renderSalesPartners() {
         </tr>`;
     }).join('') || '<tr><td colspan="3" style="padding:16px;text-align:center;color:#9ca3af;">Belum ada relasi</td></tr>';
     html += '</tbody></table>';
-
-    // v11.168 — opsi dropdown pelanggan diambil dari availableCustomers
-    // (hanya yang belum punya relasi). Bila tidak ada sisa, dropdown dan
-    // tombol dinonaktifkan supaya tidak bisa menambah relasi ganda.
-    const custOptionsHtml = canAdd
-      ? '<option value="">— pilih pelanggan —</option>'
-        + availableCustomers.map(c =>
-            `<option value="${c.id}">${esc(c.code ? `${c.code} — ${c.name}` : c.name)}</option>`
-          ).join('')
-      : '<option value="">— semua pelanggan sudah punya relasi —</option>';
-
-    html += `
-      <div style="margin-top:16px;padding:12px;background:#f9fafb;border-radius:8px;">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
-          <select id="newSalesId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
-            <option value="">— pilih sales —</option>
-            ${salesUsers.map(u => `<option value="${u.id}">${esc(u.full_name || u.email)}</option>`).join('')}
-          </select>
-          <select id="newPartnerId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;"
-                  ${canAdd ? '' : 'disabled'}>
-            ${custOptionsHtml}
-          </select>
-        </div>
-        <button class="btn btn-primary" style="padding:8px 14px;font-size:13px;" id="saveRelationBtn"
-                ${canAdd ? '' : 'disabled'}>Tambah Relasi</button>
-        <div style="margin-top:8px;font-size:12px;color:#6b7280;">
-          ${canAdd
-            ? `Menampilkan ${availableCustomers.length} pelanggan yang belum punya relasi (dari ${customers.length} customer aktif).`
-            : 'Semua customer aktif sudah punya relasi sales.'}
-        </div>
-      </div>`;
 
     wrap.innerHTML = html;
 
