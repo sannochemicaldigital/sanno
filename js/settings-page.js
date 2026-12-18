@@ -611,6 +611,15 @@ async function renderSalesPartners() {
     const salesMap = Object.fromEntries(salesUsers.map(u => [u.id, u]));
     const custMap  = Object.fromEntries(customers.map(c => [c.id, c]));
 
+    // v11.168 — dropdown "Tambah Relasi" HANYA memuat pelanggan yang BELUM
+    // punya relasi (belum ada baris di sales_partners, sales mana pun).
+    // Sebelumnya semua customer aktif ditampilkan sehingga daftarnya sangat
+    // panjang dan sulit dipilih. Pelanggan yang sudah punya relasi cukup
+    // dihapus dulu relasinya bila ingin ditautkan ke sales lain.
+    const relatedPartnerIds = new Set(relations.map(r => Number(r.partner_id)));
+    const availableCustomers = customers.filter(c => !relatedPartnerIds.has(Number(c.id)));
+    const canAdd = availableCustomers.length > 0;
+
     let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
     html += '<thead><tr style="background:#f9fafb;">'
           + '<th style="padding:8px;text-align:left;">Sales</th>'
@@ -635,6 +644,16 @@ async function renderSalesPartners() {
     }).join('') || '<tr><td colspan="3" style="padding:16px;text-align:center;color:#9ca3af;">Belum ada relasi</td></tr>';
     html += '</tbody></table>';
 
+    // v11.168 — opsi dropdown pelanggan diambil dari availableCustomers
+    // (hanya yang belum punya relasi). Bila tidak ada sisa, dropdown dan
+    // tombol dinonaktifkan supaya tidak bisa menambah relasi ganda.
+    const custOptionsHtml = canAdd
+      ? '<option value="">— pilih pelanggan —</option>'
+        + availableCustomers.map(c =>
+            `<option value="${c.id}">${esc(c.code ? `${c.code} — ${c.name}` : c.name)}</option>`
+          ).join('')
+      : '<option value="">— semua pelanggan sudah punya relasi —</option>';
+
     html += `
       <div style="margin-top:16px;padding:12px;background:#f9fafb;border-radius:8px;">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
@@ -642,12 +661,18 @@ async function renderSalesPartners() {
             <option value="">— pilih sales —</option>
             ${salesUsers.map(u => `<option value="${u.id}">${esc(u.full_name || u.email)}</option>`).join('')}
           </select>
-          <select id="newPartnerId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;">
-            <option value="">— pilih pelanggan —</option>
-            ${customers.map(c => `<option value="${c.id}">${esc(c.code ? `${c.code} — ${c.name}` : c.name)}</option>`).join('')}
+          <select id="newPartnerId" style="padding:8px;border:1px solid #d0d5dd;border-radius:6px;"
+                  ${canAdd ? '' : 'disabled'}>
+            ${custOptionsHtml}
           </select>
         </div>
-        <button class="btn btn-primary" style="padding:8px 14px;font-size:13px;" id="saveRelationBtn">Tambah Relasi</button>
+        <button class="btn btn-primary" style="padding:8px 14px;font-size:13px;" id="saveRelationBtn"
+                ${canAdd ? '' : 'disabled'}>Tambah Relasi</button>
+        <div style="margin-top:8px;font-size:12px;color:#6b7280;">
+          ${canAdd
+            ? `Menampilkan ${availableCustomers.length} pelanggan yang belum punya relasi (dari ${customers.length} customer aktif).`
+            : 'Semua customer aktif sudah punya relasi sales.'}
+        </div>
       </div>`;
 
     wrap.innerHTML = html;
