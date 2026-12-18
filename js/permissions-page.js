@@ -30,7 +30,7 @@ const ADMIN_ROLES = ['admin', 'superadmin'];
 const ADMIN_ONLY_PERMS = new Set([
   // A. dokumen & jurnal
   'sales.order.edit', 'sales.order.cancel', 'sales.order.void',
-  'sales.order.display_name_custom', 'delivery.cancel', 'delivery.edit_display_name',
+  'delivery.cancel',
   'kasir.void', 'finance.journal.edit', 'finance.journal.delete',
   'finance.journal.reversal', 'finance.hutang.payment.delete',
   'historical.payment.delete',
@@ -49,13 +49,21 @@ const ADMIN_ONLY_PERMS = new Set([
 ]);
 // v11.78 + v11.89 — PENGECUALIAN pada guard SQL-v11.28
 // (public.trg_admin_only_permission_guard):
-//   supervisor : sales.order.edit / cancel / display_name_custom
+//   supervisor : sales.order.edit / cancel
 //   sales      : sales.order.edit saja (draft milik sendiri — ditegakkan
 //                di RPC edit_sales_order & set_so_payment_terms)
 const SUPERVISOR_SO_PERMS = new Set([
-  'sales.order.edit', 'sales.order.cancel', 'sales.order.display_name_custom'
+  'sales.order.edit', 'sales.order.cancel'
 ]);
 const SALES_SO_PERMS = new Set(['sales.order.edit']);
+
+// v11.166 — izin untuk fitur yang SUDAH DIHENTIKAN ("nama lain di dokumen
+// penjualan": alias di SO & Edit Nama di DO). Barisnya di tabel `permissions`
+// dan `role_permissions` TIDAK dihapus (data lama dibiarkan), tetapi kuncinya
+// TIDAK ditampilkan lagi di matriks izin supaya tidak bisa di-ON-kan ulang.
+const RETIRED_PERMS = new Set([
+  'sales.order.display_name_custom', 'delivery.edit_display_name'
+]);
 const isLockedForRole = (role, key) =>
   ADMIN_ONLY_PERMS.has(key) && !ADMIN_ROLES.includes(role) &&
   !(role === 'supervisor' && SUPERVISOR_SO_PERMS.has(key)) &&
@@ -71,6 +79,8 @@ export async function initPermissionsTab() {
   if (!['admin','superadmin'].includes(role)) return;
 
   permissions = await listPermissions();
+  // v11.166 — sembunyikan izin fitur yang sudah dihentikan.
+  permissions = permissions.filter(p => !RETIRED_PERMS.has(p.key));
   const rp = await listRolePermissions();
   rolePermMap = {};
   rp.forEach(r => { rolePermMap[`${r.role}|${r.permission}`] = true; });

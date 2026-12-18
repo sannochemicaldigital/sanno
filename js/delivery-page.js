@@ -1,5 +1,6 @@
 // js/delivery-page.js
-// PATCH v7.F4b: tambah tombol "✏️ Edit Nama" (admin+, DO issued)
+// v11.166 — tombol "✏️ Edit Nama" (alias nama di DO) DIHAPUS.
+// Menjual dengan nama lain sekarang lewat item baru + Blending.
 import './input-clear.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
@@ -12,7 +13,7 @@ import { supabase } from './supabase-client.js';
 // delivery.note). Catatan disimpan lewat RPC set_do_note dan tercetak di
 // Delivery Order. Kolom lama delivery_orders.notes tetap log internal
 // (cancel / void SO / alasan ubah tanggal) dan TIDAK ditimpa dari UI ini.
-const BUILD = 'v11.136';
+const BUILD = 'v11.166';
 document.body.dataset.build = BUILD;
 console.log('[delivery-page] build', BUILD);
 
@@ -73,7 +74,6 @@ const state = {
   canCancel: false,
   canPrint: false,
   canReissue: false,
-  canEditName: false,        // v7.F4b
   canEditDate: false,        // v11.85 — ubah tanggal kirim
   canNote: false,            // v11.136 — tulis catatan DO (delivery.note)
   filterStatus: '',
@@ -97,7 +97,6 @@ const state = {
   state.canCancel   = await hasPermission('delivery.cancel');
   state.canPrint    = await hasPermission('delivery.view');
   state.canReissue  = state.canDeliver;
-  state.canEditName = await hasPermission('delivery.edit_display_name');   // v7.F4b
   state.canEditDate = await hasPermission('delivery.edit_date');           // v11.85
   state.canNote     = await hasPermission('delivery.note');                // v11.136
 
@@ -216,11 +215,7 @@ function renderCard(d) {
     }
   }
 
-  // v7.F4b — Edit Nama (admin+, DO issued)
-  if (state.canEditName && d.status === 'issued') {
-    buttons.push(`<button class="btn btn-primary" style="padding:6px 12px;font-size:12px;background:#7c3aed;color:#fff;"
-                          data-edit-name="${d.id}">✏️ Edit Nama</button>`);
-  }
+  // v11.166 — tombol Edit Nama DO dihapus (alias nama dihentikan)
 
   // v11.85 — Ubah tanggal kirim (DO issued)
   if (state.canEditDate && d.status === 'issued') {
@@ -282,10 +277,6 @@ function bindCardActions(wrap) {
   });
   wrap.querySelectorAll('[data-reissue]').forEach(btn => {
     btn.addEventListener('click', () => onReissue(Number(btn.dataset.reissue)));
-  });
-  // v7.F4b — Edit Nama
-  wrap.querySelectorAll('[data-edit-name]').forEach(btn => {
-    btn.addEventListener('click', () => onEditName(Number(btn.dataset.editName)));
   });
   // v11.85 — Ubah tanggal kirim
   wrap.querySelectorAll('[data-edit-date]').forEach(btn => {
@@ -382,11 +373,7 @@ async function onReissue(doId) {
   }
 }
 
-// v7.F4b — Edit Nama
-function onEditName(doId) {
-  if (!state.canEditName) { toast('Tidak ada akses edit nama', true); return; }
-  window.open(`./delivery-edit.html?id=${doId}`, '_blank');
-}
+// v11.166 — onEditName() DIHAPUS bersama halaman delivery-edit.html.
 
 // ============================================================
 // v11.85 — UBAH TANGGAL KIRIM (delivery_orders.do_date)

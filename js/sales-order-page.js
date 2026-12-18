@@ -11,8 +11,7 @@ import { listItems } from './items.js';
 // MEMBACA relasi (membatasi dropdown pelanggan milik role sales).
 import { listSalesPartnerLinks } from './sales-partners.js';
 import {
-  createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem,
-  listItemsForSODropdown   // daftar alias (nama dagang terdaftar) per item
+  createSO, editSO, submitSO, cancelSO, getSO, listSOs, getPriceForItem
 } from './sales-order.js';
 // v11.94.2 — setSOShipAddress TIDAK diimpor statis. Kalau js/sales-order.js di
 // server masih versi lama (belum punya fungsi itu), import statis membuat
@@ -82,7 +81,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // set_so_ppn_included SESUDAH draft tersimpan (SQL-v11.137). Semua angka PPN
 // final tetap dihitung so_recalc_totals() saat submit approval, sehingga
 // form hanya menampilkan pratinjau dengan rumus yang sama.
-const BUILD = 'v11.137';
+const BUILD = 'v11.166';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -98,7 +97,7 @@ const state = {
   shipAddrOriginal: null,   // v11.93.1 — ship_addr_id SO saat dibuka (Ubah)
   items: [],
   itemsById: {},
-  itemOptions: [],          // opsi nama (flat) per item: nama asli + alias
+  itemOptions: [],          // v11.166 — opsi dropdown item (nama asli saja)
   lineCount: 0,
   editingId: null,
   ppnRate: 11,
@@ -200,23 +199,20 @@ function rejectNote(so) {
 }
 
 // ============================================================
-// v11.88 — NAMA BARANG & SATUAN JUAL DI BARIS SO
+// v11.166 — NAMA BARANG & SATUAN JUAL DI BARIS SO (TANPA ALIAS)
 // ============================================================
-// Aturan nama (keputusan pemilik 04-12-2026):
-//   * Default = NAMA ASLI item (items.name apa adanya, mis.
-//     "D 40 (ISU) Drum 160 kg"). SEMUA item aktif muncul di dropdown.
-//   * Alias (item_display_names, dikurasi lewat DO → Edit Nama) tetap bisa
-//     dipilih; kalau dipilih, alias itulah yang tercetak di DO & Invoice.
-//   * TIDAK ada lagi opsi "nama beli" / "nama jual" dan TIDAK ada tag
-//     "· jual" / "· dagang" / "· beli" di dropdown.
+// Keputusan pemilik: fitur "nama lain di dokumen penjualan" DIHENTIKAN.
+// Menjual dengan nama berbeda sekarang lewat item baru + Blending.
+//   * Dropdown = NAMA ASLI item aktif (items.name), urut SKU.
+//   * TIDAK ada alias (item_display_names), TIDAK ada tag "· jual/beli",
+//     dan TIDAK ada baris "Cetak: ..." (nama cetak = nama item).
 // Kode sumber nama tetap dikirim ke RPC supaya kompatibel dengan data lama:
 //   beli   -> items.name          (nama asli)
-//   custom -> alias terdaftar     (gate izin SQL-v11.86 tetap berlaku)
 const SOURCE_ORIGINAL = 'beli';
 
-// Opsi dropdown = semua item aktif (nama asli, urut SKU) + alias di bawahnya.
-function buildItemOptions(items, aliasRows) {
-  const base = (items || [])
+// Opsi dropdown = semua item aktif (nama asli, urut SKU).
+function buildItemOptions(items) {
+  return (items || [])
     .filter(i => i && i.id != null)
     .map(i => ({
       item_id: i.id,
@@ -226,27 +222,11 @@ function buildItemOptions(items, aliasRows) {
       display_label: `${i.sku || ''} — ${i.name || ''}`,
       display_name: i.name || '',
       display_source: SOURCE_ORIGINAL
-    }));
-
-  const aliases = (aliasRows || [])
-    .filter(r => r.display_source === 'custom' && r.display_name)
-    .map(r => ({
-      item_id: r.item_id,
-      sku: r.sku || '',
-      item_name: r.item_name || '',
-      unit: r.unit || '',
-      display_label: `${r.sku || ''} — ${r.display_name}`,
-      display_name: r.display_name,
-      display_source: 'custom'
-    }));
-
-  return [...base, ...aliases].sort((a, b) => {
-    if (a.sku !== b.sku) return a.sku.localeCompare(b.sku);
-    const pa = a.display_source === 'custom' ? 1 : 0;   // nama asli dulu
-    const pb = b.display_source === 'custom' ? 1 : 0;
-    if (pa !== pb) return pa - pb;
-    return String(a.display_label).localeCompare(String(b.display_label));
-  });
+    }))
+    .sort((a, b) => {
+      if (a.sku !== b.sku) return a.sku.localeCompare(b.sku);
+      return String(a.display_label).localeCompare(String(b.display_label));
+    });
 }
 
 function optionLabel(o) {
@@ -286,28 +266,8 @@ function fmtPacks(qtyBase, pack) {
   return `${fmtNum(full)} ${packLabel} + ${fmtNum(rest, 4)} ${pack.baseUnit}`;
 }
 
-// Perlihatkan nama yang benar-benar akan tercetak di DO & Invoice
-function updateDisplayPreview(tr) {
-  const el = tr.querySelector('.line-display-preview');
-  if (!el) return;
-  const sel = tr.querySelector('.line-item');
-  const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
-
-  if (!sel || !sel.value || !opt) {
-    el.textContent = 'Cetak: —';
-    el.className = 'line-display-preview';
-    el.removeAttribute('title');
-    return;
-  }
-
-  const src = opt.dataset.displaySource || SOURCE_ORIGINAL;
-  const name = opt.dataset.displayName || '';
-  el.innerHTML = `Cetak: <b>${esc(name)}</b>`;
-  el.className = 'line-display-preview' + (src === 'custom' ? ' is-alias' : '');
-  el.title = src === 'custom'
-    ? `Nama yang tercetak di DO & Invoice: ${name} (alias terdaftar)`
-    : `Nama yang tercetak di DO & Invoice: ${name} (nama asli item)`;
-}
+// v11.166 — updateDisplayPreview() DIHAPUS: nama yang tercetak di DO & Invoice
+// selalu nama item (tidak ada alias lagi), jadi baris "Cetak: ..." tidak perlu.
 
 // Keterangan otomatis di bawah pilihan satuan:
 //   satuan kg/ltr -> jumlah drum; satuan drum -> padanan kg/ltr.
@@ -485,16 +445,8 @@ async function loadMaster() {
   state.items = its;
   state.itemsById = Object.fromEntries(its.map(i => [i.id, i]));
 
-  // v11.88 — dropdown = NAMA ASLI semua item aktif + alias terdaftar.
-  // RPC list_items_for_so_dropdown() hanya dipakai untuk alias (butuh
-  // item_display_names); baris 'beli'/'jual' dari RPC diabaikan.
-  let aliasRows = [];
-  try {
-    aliasRows = await listItemsForSODropdown(null);
-  } catch (err) {
-    console.warn('[sales-order-page] gagal memuat alias item:', err?.message || err);
-  }
-  state.itemOptions = buildItemOptions(its, aliasRows);
+  // v11.166 — dropdown = NAMA ASLI semua item aktif (tanpa alias).
+  state.itemOptions = buildItemOptions(its);
 
   let visiblePartners = parts;
   if (state.role === 'sales') {
@@ -770,7 +722,6 @@ function addLine() {
            </option>`
         ).join('')}
       </select>
-      <div class="line-display-preview">Cetak: —</div>
     </td>
     <td data-label="Satuan">
       <select class="line-unit" title="Satuan jual baris ini (kg/liter atau kemasan)">
@@ -841,12 +792,9 @@ async function onItemChange(e) {
   const displaySource = opt?.dataset.displaySource || SOURCE_ORIGINAL;
   const displayName = opt?.dataset.displayName || '';
 
-  // simpan display info di dataset
+  // simpan display info di dataset (nama cetak = nama asli item)
   tr.dataset.displaySource = displaySource;
   tr.dataset.displayName = displayName;
-
-  // tampilkan nama yang akan tercetak
-  updateDisplayPreview(tr);
 
   // v11.88 — pilihan satuan: satuan dasar item + kemasan (kalau ada isinya)
   fillUnitOptions(tr, 'base');
@@ -1680,28 +1628,16 @@ async function onEdit(soId) {
       addLine();
       const row = document.querySelector(`#soLines .so-line-row[data-line-id="${state.lineCount}"]`);
 
-      // match option by item_id + display_source (+ display_name kalau custom)
-      const targetSource = l.display_name_source || SOURCE_ORIGINAL;
-      const targetName = l.display_name || '';
+      // v11.166 — dropdown hanya berisi nama asli item; cocokkan lewat item_id.
+      // Draft lama yang barisnya beralias tetap termuat: alias hanya data
+      // tersimpan di baris SO, nama di layar & cetakan baru = nama item.
       const opts = [...row.querySelector('.line-item').options];
-      let opt = opts.find(o =>
-        Number(o.value) === l.item_id &&
-        o.dataset.displaySource === targetSource &&
-        (targetSource === 'custom' ? o.dataset.displayName === targetName : true)
-      );
-      if (!opt) {
-        // fallback: opsi nama asli (atau opsi pertama) dengan item_id sama
-        opt = opts.find(o => Number(o.value) === l.item_id && o.dataset.displaySource === SOURCE_ORIGINAL)
-           || opts.find(o => Number(o.value) === l.item_id);
-      }
+      const opt = opts.find(o => Number(o.value) === l.item_id);
       if (opt) {
         row.querySelector('.line-item').value = opt.value;
         row.dataset.displaySource = opt.dataset.displaySource || SOURCE_ORIGINAL;
         row.dataset.displayName = opt.dataset.displayName || '';
       }
-
-      // tampilkan nama yang akan tercetak untuk baris ini
-      updateDisplayPreview(row);
 
       // v11.88 — satuan jual tersimpan (SO lama tanpa sell_unit -> 'base')
       const sellUnit = l.sell_unit === 'drum' ? 'drum' : 'base';
