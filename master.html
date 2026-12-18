@@ -184,7 +184,7 @@
       <div class="card">
         <h3 style="margin-top:0;font-size:16px;" id="itemFormTitle">Tambah Item</h3>
         <p style="font-size:12px;color:#6b7280;margin-top:0;">
-          Nama, nama dokumen (beli/jual), min stok, dan kemasan boleh diubah kapan saja
+          Nama, nama dokumen beli, min stok, dan kemasan boleh diubah kapan saja
           (riwayat SO/DO/jurnal tetap utuh karena memakai ID item).
           <b>SKU tidak bisa diubah</b> karena dipakai sebagai referensi dokumen &amp; cetakan,
           dan <b>satuan dasar terkunci</b> karena menentukan arti angka stok/HPP yang sudah tercatat.
@@ -203,15 +203,15 @@
                oleh form Tambah Item di Inventory; SO & Daftar Stok membacanya). -->
           <div style="margin-top:14px;padding-top:12px;border-top:1px dashed #e5e7eb;">
             <div style="font-size:12px;font-weight:600;color:#374151;margin-bottom:4px;">
-              Nama di Dokumen (opsional)
+              Nama di Dokumen Beli (opsional)
             </div>
             <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">
-              Nama alternatif yang dipakai pada dokumen pembelian/penjualan. Kosongkan bila
-              nama item sudah cukup.
+              Nama alternatif yang dicetak pada dokumen pembelian (Purchase Order). Kosongkan bila
+              nama item sudah cukup. Untuk menjual dengan nama lain, buat item baru lalu produksi
+              lewat Blending.
             </p>
             <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(180px,1fr));">
               <div class="form-row"><label>Nama di Dokumen Beli</label><input name="nama_beli" placeholder="opsional" maxlength="150"></div>
-              <div class="form-row"><label>Nama di Dokumen Jual</label><input name="nama_jual" placeholder="opsional" maxlength="150"></div>
             </div>
           </div>
 
@@ -241,11 +241,11 @@
         <h3 style="margin-top:0;font-size:16px;">Daftar Item</h3>
         <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">
           Klik salah satu baris untuk membuka <b>kartu profil item</b> (data lengkap,
-          harga stok, katalog, dan opsi kemasan/nama jual).</p>
+          harga stok, katalog, dan opsi kemasan).</p>
         <!-- v11.130 — pencarian daftar item -->
         <div class="filter-row" style="margin-bottom:10px;">
           <input type="text" id="search-items" class="input" autocomplete="off"
-                 placeholder="Cari SKU / nama / nama jual / satuan..."
+                 placeholder="Cari SKU / nama / nama beli / satuan..."
                  style="flex:1;min-width:200px;">
           <span id="count-items" style="font-size:12px;color:#6b7280;white-space:nowrap;"></span>
         </div>
@@ -282,6 +282,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.161.0"></script>
+  <script type="module" src="./js/master.js?v=11.166.1"></script>
 </body>
 </html>
