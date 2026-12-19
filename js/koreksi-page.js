@@ -1,11 +1,13 @@
 // js/koreksi-page.js
 // ============================================================================
-// PAGE LOGIC — Koreksi Darurat: Peta Dampak (SQL-v11.173)
+// PAGE LOGIC — Koreksi Darurat: Panduan + Peta Dampak (SQL-v11.173)
 // ----------------------------------------------------------------------------
 // HANYA SUPERADMIN. Halaman ini BACA-SAJA: tidak ada tombol simpan / hapus.
+// Langkah 1: dropdown #pilihKasus -> panduan langkah demi langkah (array PANDUAN).
+// Langkah 2: #cariTeks -> koreksi_cari -> #tbodyCari -> koreksi_dampak -> peta.
 // Semua data datang dari 2 RPC di js/koreksi.js (koreksi_cari, koreksi_dampak).
 // Setiap kali file ini diubah: naikkan BUILD di bawah + query string di
-// koreksi.html (mis. ?v=11.173.1) supaya browser tidak memakai cache lama.
+// koreksi.html (mis. ?v=11.176) supaya browser tidak memakai cache lama.
 // ============================================================================
 import { requireAuth, logout } from './auth.js';
 import { fmtTgl, fmtTglWaktu } from './date-format.js?v=11.175';
@@ -13,7 +15,7 @@ import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 import { cariDokumen, petaDampak, labelTabel, VERSI_KOREKSI } from './koreksi.js';
 
-const BUILD = 'v11.175';
+const BUILD = 'v11.176';
 document.body.dataset.build = BUILD;
 console.log('[koreksi-page] build', BUILD, '(sql', VERSI_KOREKSI + ')');
 
@@ -21,6 +23,7 @@ const state = {
   sedangCari: false,
   sedangPeta: false,
   hasilCari: [],
+  kasus: '',
   akar: null,
   peta: null
 };
@@ -127,6 +130,296 @@ function isianHtml(isian) {
       `<b>${teks}</b></span>`);
   }
   return parts.join('');
+}
+
+// ---------------------------------------------------------------- PANDUAN
+// Panduan praktis per jenis kesalahan. Halaman & tombol yang disebut di sini
+// HARUS sesuai yang benar-benar ada di halaman terkait (diverifikasi 19-12-2026):
+//   delivery.html    : Cancel DO (hanya DO issued) / Mark Delivered / Re-issue
+//   sales-order.html : Edit & Batal (draft)
+//   approval.html    : Reject (pending -> draft), Void (approved)
+//   journal.html     : Reversal / Hapus (superadmin)
+//   piutang.html     : tab Pembayaran -> Hapus
+//   hutang.html      : tab Pembayaran -> Hapus
+//   inventory.html   : tab Stok & Item / Koreksi Stok / Opname Massal / Blending
+//   cash-opname.html : Unpost (Jurnal Reversal)
+//   pembelian.html   : Ubah / Hapus / Tolak / Batal
+//   payment-request.html: Ubah / Submit / Batalkan / Unpost (Reversal) / Hapus
+// Kalau tombol di halaman berubah, perbarui teks di sini.
+const NAMA_HALAMAN = {
+  'delivery.html': 'Delivery',
+  'sales-order.html': 'Sales Order',
+  'approval.html': 'Approval',
+  'journal.html': 'Jurnal',
+  'piutang.html': 'Piutang',
+  'hutang.html': 'Hutang',
+  'inventory.html': 'Inventory',
+  'pembelian.html': 'Pembelian',
+  'payment-request.html': 'Payment Request',
+  'cash-opname.html': 'Opname Kas & Bank',
+  'master.html': 'Master Data',
+  'historical.html': 'Piutang Lama'
+};
+function namaHalaman(h) {
+  const file = String(h || '').split('?')[0].replace(/^\.?\//, '');
+  return NAMA_HALAMAN[file] || file || 'halaman';
+}
+function linkHalaman(h, kecil) {
+  if (!h) return '';
+  const file = String(h).split('?')[0].replace(/^\.?\//, '');
+  const pad = kecil ? '3px 8px' : '6px 12px';
+  const fs = kecil ? '11px' : '12px';
+  return `<a href="./${esc(file)}" target="_blank" rel="noopener" ` +
+    `style="display:inline-block;padding:${pad};font-size:${fs};background:#1d4ed8;color:#fff;` +
+    `border-radius:6px;text-decoration:none;font-weight:600;">` +
+    `Buka halaman ${esc(namaHalaman(file))}</a>`;
+}
+
+const PANDUAN = [
+  {
+    id: 'do_issued',
+    pilihan: 'Salah input Delivery Order (DO) — barang belum diserahkan',
+    judul: 'Salah input Delivery Order (DO)',
+    ringkas: 'DO berstatus <b>issued</b> belum mengurangi stok dan belum membuat jurnal, jadi aman dibatalkan lalu dibuat ulang.',
+    langkah: [
+      { teks: 'Buka halaman <b>Delivery</b>, lalu cari baris DO yang salah.', halaman: 'delivery.html' },
+      { teks: 'Klik tombol <b>Cancel DO</b> di baris DO itu, tulis alasannya (mis. "salah qty"), lalu OK.' },
+      { teks: 'Aplikasi melepas stok yang ditahan DO itu dan <b>otomatis menerbitkan DO baru</b> untuk SO yang masih approved. Kalau DO baru juga salah, ulangi langkah 2.' },
+      { teks: 'Kalau SO-nya juga salah (item / qty / harga), batalkan juga SO-nya — lihat panduan <b>Salah input Sales Order</b>.' }
+    ],
+    batas: [
+      'Tombol <b>Cancel DO</b> hanya untuk DO berstatus <b>issued</b>.',
+      'Kalau DO sudah <b>Delivered</b> (stok sudah berkurang & jurnal sudah terbentuk), belum ada tombol pembaliknya — lihat panduan <b>DO sudah terlanjur Delivered</b>.'
+    ],
+    contohCari: 'DO-202612'
+  },
+  {
+    id: 'do_delivered',
+    pilihan: 'DO sudah terlanjur "Mark Delivered" (stok & jurnal sudah terbentuk)',
+    judul: 'DO sudah terlanjur "Mark Delivered"',
+    ringkas: 'Belum ada tombol pembalik resmi untuk DO <b>delivered</b>. Jangan hapus data di SQL Editor — saldo stok, jurnal, dan piutang bisa tidak sinkron.',
+    langkah: [
+      { teks: 'Cari dokumennya di <b>Langkah 2</b> (ketik nomor DO, mis. <b>DO-202612-0003</b>), lalu klik <b>Peta Dampak</b>.' },
+      { teks: 'Lihat daftar <b>Urutan Perbaikan</b>: catat semua dokumen yang muncul (DO, jurnal penjualan, SO, invoice) beserta tanggal dan apa yang salah.' },
+      { teks: 'Laporkan ke pengembang untuk dibuatkan koreksi resmi (pembalik DO delivered = rencana Fase 2).' },
+      { teks: 'Sampai koreksi selesai: <b>jangan input ulang</b> transaksi yang sama supaya tidak dobel.' }
+    ],
+    batas: [
+      'DO delivered sudah membuat mutasi stok, jurnal penjualan, dan tagihan piutang — tidak boleh dihapus sebagian-sebagian.'
+    ],
+    contohCari: 'DO-202612'
+  },
+  {
+    id: 'so',
+    pilihan: 'Salah input Sales Order (SO)',
+    judul: 'Salah input Sales Order (SO)',
+    ringkas: 'Cara membetulkan tergantung status SO-nya.',
+    langkah: [
+      { teks: '<b>Draft</b> — buka halaman <b>Sales Order</b>, klik <b>Edit</b> untuk memperbaiki atau <b>Batal</b> untuk membatalkan SO.', halaman: 'sales-order.html' },
+      { teks: '<b>Menunggu approval</b> — buka halaman <b>Approval</b> (tab <b>Sales Order</b>), klik <b>Reject</b>. SO kembali menjadi draft dan bisa diedit.', halaman: 'approval.html' },
+      { teks: '<b>Sudah approved</b> (barang belum diserahkan) — di halaman Approval klik <b>Void</b>. Semua DO issued milik SO itu ikut dibatalkan dan stoknya dilepas.' },
+      { teks: 'Setelah SO dibatalkan, buat SO baru dengan data yang benar.' }
+    ],
+    batas: [
+      '<b>Void</b> hanya untuk SO berstatus approved atau menunggu approval (barang belum keluar).',
+      'SO yang sudah delivered/posted belum bisa di-void.'
+    ],
+    contohCari: 'SO-202612'
+  },
+  {
+    id: 'jurnal',
+    pilihan: 'Salah input jurnal',
+    judul: 'Salah input jurnal',
+    ringkas: 'Yang disarankan adalah <b>Reversal</b> (jurnal balik) agar jejak audit tetap ada; <b>Hapus</b> hanya untuk superadmin.',
+    langkah: [
+      { teks: 'Buka halaman <b>Jurnal</b>, cari nomor jurnalnya (mis. <b>JV-202612-0001</b>).', halaman: 'journal.html' },
+      { teks: 'Klik tombol <b>Reversal</b> — aplikasi membuat jurnal balik bertanggal hari ini; jurnal asli tetap tersimpan.' },
+      { teks: 'Khusus superadmin: tombol <b>Hapus</b> menghapus jurnal permanen. Bila jurnal itu punya pasangan reversal, pasangannya ikut dihapus.' },
+      { teks: 'Jurnal pembayaran (<b>PAY-*</b> di Hutang, <b>REC-*</b> di Piutang) dan jurnal dokumen (DO / PO / opname / blending) lebih baik dibatalkan dari halaman asalnya.' }
+    ],
+    batas: [
+      'Periode tanggal jurnal yang dikunci akan <b>menolak</b> reversal / hapus — buka kunci periode dulu.',
+      'Jurnal yang terikat dokumen (DO, PO, opname, blending, pembayaran) ditolak bila dihapus dari halaman Jurnal.'
+    ],
+    contohCari: 'JV-202612'
+  },
+  {
+    id: 'piutang',
+    pilihan: 'Salah catat pembayaran piutang (pelunasan)',
+    judul: 'Salah catat pembayaran piutang',
+    ringkas: 'Pembayaran dihapus dari halaman <b>Piutang</b>, bukan dari halaman Jurnal.',
+    langkah: [
+      { teks: 'Buka halaman <b>Piutang</b>, klik tab <b>Pembayaran</b>.', halaman: 'piutang.html' },
+      { teks: 'Cari baris pembayarannya, klik tombol <b>Hapus</b>, lalu konfirmasi.' },
+      { teks: 'Jurnal penerimaan (<b>REC-*</b>) dihapus dan status invoice dihitung ulang. Bila satu jurnal REC memuat beberapa invoice, semua pembayaran di jurnal itu ikut terhapus.' }
+    ],
+    batas: [
+      'Pembayaran di periode yang sudah dikunci akan ditolak — buka kunci periode dulu.',
+      'Baris lama tanpa jurnal (sisa impor) dihapus lewat tombol yang sama.'
+    ],
+    contohCari: 'REC-202612'
+  },
+  {
+    id: 'hutang',
+    pilihan: 'Salah catat pembayaran hutang',
+    judul: 'Salah catat pembayaran hutang',
+    ringkas: 'Pembayaran dihapus dari halaman <b>Hutang</b>; jurnal reversal dibuat otomatis.',
+    langkah: [
+      { teks: 'Buka halaman <b>Hutang</b>, klik tab <b>Pembayaran</b>.', halaman: 'hutang.html' },
+      { teks: 'Cari baris pembayarannya, klik tombol <b>Hapus</b>, lalu konfirmasi. Jurnal reversal dibuat otomatis dan status invoice dikembalikan.' }
+    ],
+    batas: [
+      '<b>Jangan</b> menghapus jurnal <b>PAY-*</b> dari halaman Jurnal — status hutang tidak ikut kembali.'
+    ],
+    contohCari: 'PAY-202612'
+  },
+  {
+    id: 'stok',
+    pilihan: 'Salah tambah stok / koreksi stok',
+    judul: 'Salah data stok (Tambah Stok / Koreksi Stok)',
+    ringkas: 'Edit / Hapus data stok hanya untuk superadmin; stok dan HPP rata-rata dihitung ulang otomatis.',
+    langkah: [
+      { teks: 'Buka halaman <b>Inventory</b> → tab <b>Stok &amp; Item</b> → klik nama item untuk membuka kartu stok.', halaman: 'inventory.html' },
+      { teks: 'Pada baris <b>Tambah Stok</b> yang salah, klik <b>Edit</b> atau <b>Hapus</b>.' },
+      { teks: 'Untuk <b>Koreksi Stok</b>: buka tab <b>Koreksi Stok</b>, cari barisnya, lalu <b>Edit</b> atau <b>Hapus</b>.' },
+      { teks: 'Kalau tertulis <b>Jurnal aktif</b> / <b>Sudah</b>: klik tombol <b>Batal</b> di kolom Jurnal dulu (membatalkan posting jurnal, stok tidak berubah), baru Edit / Hapus.' }
+    ],
+    batas: [
+      'Baris bertanda <b>Dokumen</b> / <b>Opname</b> (berasal dari pembelian, produksi, opname, atau DO) tidak bisa diubah dari kartu stok — batalkan dari dokumen asalnya.',
+      'Mutasi di periode yang sudah dikunci ditolak.'
+    ],
+    contohCari: 'SKU-817'
+  },
+  {
+    id: 'opname_kas',
+    pilihan: 'Salah opname kas & bank (sudah dieksekusi)',
+    judul: 'Salah opname kas & bank',
+    ringkas: 'Opname yang sudah dieksekusi bisa dibalik dengan <b>Unpost</b> — jurnal reversal dibuat otomatis.',
+    langkah: [
+      { teks: 'Buka halaman <b>Opname Kas & Bank</b>.', halaman: 'cash-opname.html' },
+      { teks: 'Buka opname yang salah, klik tombol <b>Unpost (Jurnal Reversal)</b>. Jurnal reversal dibuat bertanggal hari ini, status opname menjadi cancelled, jurnal OPK asli tetap tersimpan.' }
+    ],
+    batas: [
+      'Kalau opname masih draft / submitted: cukup <b>Batalkan</b> / <b>Tolak</b> — belum ada jurnal.'
+    ],
+    contohCari: 'OPK-202612'
+  },
+  {
+    id: 'opname_stok',
+    pilihan: 'Salah opname stok massal',
+    judul: 'Salah opname stok massal',
+    ringkas: 'Draft dan submitted masih bisa dibatalkan; yang sudah dieksekusi belum ada pembaliknya.',
+    langkah: [
+      { teks: 'Buka halaman <b>Inventory</b> → tab <b>Opname Massal</b>.', halaman: 'inventory.html' },
+      { teks: '<b>Draft</b>: perbaiki qty lalu <b>Simpan Draft</b>. <b>Submitted</b>: klik <b>Reject</b> atau <b>Cancel</b>.' },
+      { teks: 'Kalau sudah <b>diekesekusi</b>: belum ada tombol pembalik resmi — jangan hapus manual, laporkan ke pengembang.' }
+    ],
+    batas: [
+      'Eksekusi opname membuat koreksi stok + jurnal; pembaliknya = rencana Fase 2.'
+    ],
+    contohCari: 'OPN-202612'
+  },
+  {
+    id: 'po',
+    pilihan: 'Salah Purchase Order (PO) / penerimaan barang',
+    judul: 'Salah Purchase Order (PO)',
+    ringkas: 'PO yang belum diterima masih bisa diperbaiki atau dibatalkan dari halaman Pembelian.',
+    langkah: [
+      { teks: 'Buka halaman <b>Pembelian</b>.', halaman: 'pembelian.html' },
+      { teks: '<b>Draft / ditolak</b>: klik <b>Ubah</b> untuk memperbaiki atau <b>Hapus</b> untuk membuang PO.' },
+      { teks: '<b>Menunggu approval</b>: klik <b>Tolak</b>; atau <b>Batal</b> untuk membatalkan PO.' },
+      { teks: '<b>Approved</b> dan belum ada penerimaan: klik <b>Batal</b>.' }
+    ],
+    batas: [
+      'PO yang sudah diterima (<b>partial_received</b> / <b>received</b>) belum bisa dibatalkan — penerimaan barang belum punya pembalik resmi.',
+      'Invoice hutang dan penerimaan barang = rencana Fase 2.'
+    ],
+    contohCari: 'PO-202612'
+  },
+  {
+    id: 'blending',
+    pilihan: 'Salah blending (batch sudah diposting)',
+    judul: 'Salah blending',
+    ringkas: 'Batch blending yang sudah diposting bisa dibatalkan dari tab Blending.',
+    langkah: [
+      { teks: 'Buka halaman <b>Inventory</b> → tab <b>Blending</b>.', halaman: 'inventory.html' },
+      { teks: 'Buka batch yang salah, klik <b>Batalkan Batch</b>, isi alasan, lalu konfirmasi. Jurnal reversal dibuat pada bulan berjalan dan stok bahan / hasil dipulihkan.' }
+    ],
+    batas: [
+      'Hanya batch berstatus posted yang bisa dibatalkan.'
+    ],
+    contohCari: 'BLD-202612'
+  },
+  {
+    id: 'pr',
+    pilihan: 'Salah Payment Request (PR)',
+    judul: 'Salah Payment Request (PR)',
+    ringkas: 'PR yang sudah dieksekusi dibalik dengan <b>Unpost (Reversal)</b>, bukan dihapus.',
+    langkah: [
+      { teks: 'Buka halaman <b>Payment Request</b>.', halaman: 'payment-request.html' },
+      { teks: '<b>Draft</b>: klik <b>Ubah</b> untuk memperbaiki, atau <b>Batalkan</b>.' },
+      { teks: '<b>Submitted</b>: <b>Setujui</b> atau <b>Tolak</b>. <b>Approved</b>: <b>Batalkan</b> bila memang salah.' },
+      { teks: '<b>Executed</b>: klik <b>Unpost (Reversal)</b> — jurnal pembalik dibuat dan alokasi pembayaran ikut kembali.' }
+    ],
+    batas: [
+      'PR pembayaran hutang vendor yang sudah dieksekusi <b>tidak boleh dihapus</b> — pakai Unpost.',
+      'Superadmin: tombol <b>Hapus (paksa)</b> menghapus PR beserta jurnalnya (kecuali PR vendor yang sudah dieksekusi).'
+    ],
+    contohCari: 'PR-202612'
+  }
+];
+
+// ------------------------------------------------------------- PANDUAN (UI)
+function isiPilihanKasus() {
+  const sel = document.getElementById('pilihKasus');
+  if (!sel) return;
+  sel.innerHTML = '<option value="">— pilih masalah —</option>' +
+    PANDUAN.map(k => `<option value="${esc(k.id)}">${esc(k.pilihan)}</option>`).join('');
+}
+function renderPanduan(id) {
+  const box = document.getElementById('panduanBox');
+  if (!box) return;
+  state.kasus = id || '';
+  const k = PANDUAN.find(x => x.id === id);
+  if (!k) { box.innerHTML = ''; return; }
+
+  const langkah = (k.langkah || []).map((s, i) => `
+    <div style="display:flex;gap:10px;padding:10px 0;border-top:1px solid #e5e7eb;">
+      <div style="flex:0 0 26px;height:26px;border-radius:50%;background:#1d4ed8;color:#fff;
+                  font-weight:700;display:flex;align-items:center;justify-content:center;font-size:13px;">
+        ${i + 1}
+      </div>
+      <div style="flex:1;font-size:13px;color:#111827;line-height:1.55;">
+        <div>${s.teks}</div>
+        ${s.halaman ? `<div style="margin-top:6px;">${linkHalaman(s.halaman)}</div>` : ''}
+      </div>
+    </div>`).join('');
+
+  const batas = (k.batas || []).map(b => `<li style="margin-bottom:4px;">${b}</li>`).join('');
+  const cari = k.contohCari
+    ? `<div style="margin-top:10px;font-size:12px;color:#374151;">
+         Contoh pencarian: <code>${esc(k.contohCari)}</code>
+         <button type="button" class="btn btn-secondary" data-cari-isi="${esc(k.contohCari)}"
+                 style="padding:3px 8px;font-size:11px;margin-left:6px;">Isi &amp; cari</button>
+       </div>`
+    : '';
+
+  box.innerHTML = `
+    <div style="border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;background:#f9fafb;">
+      <h4 style="margin:0 0 4px;font-size:15px;">${esc(k.judul)}</h4>
+      <p style="margin:0;font-size:13px;color:#374151;">${k.ringkas}</p>
+      <div style="margin-top:8px;">${langkah}</div>
+      ${batas ? `<div style="margin-top:10px;padding:8px 10px;border-radius:6px;background:#fffbeb;
+          border:1px solid #fde68a;font-size:12px;color:#78350f;">
+        <b>Batasannya:</b>
+        <ul style="margin:4px 0 0 18px;padding:0;">${batas}</ul>
+      </div>` : ''}
+      ${cari}
+      <div style="margin-top:10px;padding-top:8px;border-top:1px dashed #d1d5db;font-size:12px;color:#6b7280;">
+        Tidak yakin dokumen mana yang dimaksud? Pakai <b>Langkah 2</b> di bawah: ketik nomornya,
+        lalu klik <b>Peta Dampak</b>.
+      </div>
+    </div>`;
 }
 
 // ---------------------------------------------------------------- PENCARIAN
@@ -271,39 +564,56 @@ function renderMaster(cek, ringkas) {
 }
 
 function renderLangkah(steps) {
-  const tb = document.getElementById('tbodyLangkah');
+  const box = document.getElementById('daftarLangkah');
   const cat = document.getElementById('langkahCatatan');
   const arr = Array.isArray(steps) ? steps : [];
+  if (!box) return;
   if (!arr.length) {
-    tb.innerHTML = '<tr><td colspan="8" style="color:#6b7280;">Tidak ada langkah.</td></tr>';
+    box.innerHTML = '<div style="color:#6b7280;font-size:13px;">Tidak ada langkah.</div>';
     cat.innerHTML = '';
     return;
   }
-  tb.innerHTML = arr.map(s => {
-    const hal = s.halaman
-      ? `<a href="./${esc(String(s.halaman).replace(/^\.?\//, ''))}" target="_blank" rel="noopener">${esc(s.halaman)}</a>`
-      : '<span style="color:#9ca3af;">—</span>';
+  box.innerHTML = arr.map(s => {
+    const bisa = s.bisa === true;
+    const bg = bisa ? '#ecfdf5' : '#fef2f2';
+    const garis = bisa ? '#a7f3d0' : '#fecaca';
+    const noBg = bisa ? '#065f46' : '#991b1b';
+    const rincian = s.detail ? ' <span style="font-size:11px;color:#6b7280;">(baris rincian)</span>' : '';
     const catatan = s.catatan
-      ? `<div style="font-size:11px;color:#6b7280;margin-top:3px;">${esc(s.catatan)}</div>`
+      ? `<div style="font-size:12px;color:#6b7280;margin-top:5px;">${esc(s.catatan)}</div>`
       : '';
     const rpc = s.rpc
-      ? `<code style="font-size:11px;">${esc(s.rpc)}</code>`
-      : '<span style="color:#9ca3af;">—</span>';
-    const bg = s.bisa === true ? '' : 'background:#fef2f2;';
-    return `<tr style="${bg}">
-      <td class="num">${esc(s.no)}</td>
-      <td>
-        <b>${esc(s.nomor || ('#' + s.id))}</b>
-        ${s.detail ? '<span style="font-size:11px;color:#6b7280;"> (rincian)</span>' : ''}
-        <div style="font-size:11px;color:#9ca3af;">${esc(labelTabel(s.tabel))} &middot; id ${esc(s.id)}</div>
-      </td>
-      <td>${esc(fmtDate(s.tanggal))}</td>
-      <td>${statusPill(s.status)}</td>
-      <td>${bisaBadge(s.bisa)}</td>
-      <td>${hal}</td>
-      <td>${esc(s.aksi || '—')}${catatan}</td>
-      <td>${rpc}</td>
-    </tr>`;
+      ? `<div style="font-size:11px;color:#6b7280;margin-top:4px;">RPC: <code>${esc(s.rpc)}</code></div>`
+      : '';
+    const tombol = s.halaman
+      ? `${linkHalaman(s.halaman)}<div style="font-size:11px;color:#6b7280;margin-top:4px;">`
+        + `tombol: <b>${esc(s.aksi || '—')}</b></div>`
+      : '';
+    return `<div style="display:flex;gap:12px;align-items:flex-start;padding:12px;margin-bottom:8px;`
+      + `border-radius:8px;background:${bg};border:1px solid ${garis};">
+      <div style="flex:0 0 30px;height:30px;border-radius:8px;background:${noBg};color:#fff;
+                  font-weight:700;display:flex;align-items:center;justify-content:center;font-size:14px;">
+        ${esc(s.no)}
+      </div>
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:14px;font-weight:700;color:#111827;">
+          ${esc(s.nomor || ('#' + s.id))}${rincian}
+          <span style="font-size:12px;font-weight:400;color:#6b7280;">
+            &middot; ${esc(labelTabel(s.tabel))} &middot; id ${esc(s.id)} &middot; kedalaman ${esc(s.kedalaman)}
+          </span>
+        </div>
+        <div style="margin-top:5px;font-size:12px;color:#374151;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span>Tanggal <b>${esc(fmtDate(s.tanggal))}</b></span>
+          ${statusPill(s.status)}
+          ${bisaBadge(s.bisa)}
+        </div>
+        <div style="margin-top:6px;font-size:13px;color:#111827;">
+          <b>${esc(s.aksi || 'Belum ada tombol resmi.')}</b>
+        </div>
+        ${catatan}${rpc}
+      </div>
+      <div style="flex:0 0 auto;text-align:right;">${tombol}</div>
+    </div>`;
   }).join('');
 
   const nKunci = arr.filter(s => s.bisa !== true).length;
@@ -324,6 +634,8 @@ function dariTeks(dari) {
 function renderSimpul(res) {
   const tb = document.getElementById('tbodySimpul');
   const info = document.getElementById('simpulInfo');
+  const cardS = document.getElementById('dampakSimpulCard');
+  if (cardS) cardS.style.display = '';
   const arr = Array.isArray(res.simpul) ? res.simpul : [];
 
   tb.innerHTML = arr.map(n => {
@@ -457,6 +769,13 @@ async function bukaPeta(tabel, id) {
   document.getElementById('logoutBtn').addEventListener('click', logout);
   await renderNav(document.getElementById('mainNav'), 'koreksi');
 
+  // Langkah 1: pilih masalah -> panduan langkah demi langkah.
+  isiPilihanKasus();
+  const selKasus = document.getElementById('pilihKasus');
+  if (selKasus) {
+    selKasus.addEventListener('change', () => renderPanduan(selKasus.value));
+  }
+
   document.getElementById('form-cari').addEventListener('submit', (ev) => {
     ev.preventDefault();
     jalankanCari();
@@ -468,16 +787,31 @@ async function bukaPeta(tabel, id) {
     document.getElementById('cariWrap').style.display = 'none';
     document.getElementById('tbodyCari').innerHTML = '';
     document.getElementById('dampakCard').style.display = 'none';
-    document.getElementById('tbodyLangkah').innerHTML = '';
+    if (document.getElementById('daftarLangkah')) document.getElementById('daftarLangkah').innerHTML = '';
     document.getElementById('tbodySimpul').innerHTML = '';
+    const cat = document.getElementById('langkahCatatan');
+    if (cat) cat.innerHTML = '';
+    if (document.getElementById('dampakSimpulCard')) document.getElementById('dampakSimpulCard').style.display = 'none';
     state.hasilCari = [];
     state.peta = null;
     state.akar = null;
     document.getElementById('cariTeks').focus();
   });
 
-  // Satu listener untuk semua tombol "Peta Dampak" / "Jadikan akar".
+  // Satu listener untuk semua tombol "Peta Dampak" / "Jadikan akar" / "Isi & cari".
   document.addEventListener('click', (ev) => {
+    if (ev.target && ev.target.closest) {
+      const isi = ev.target.closest('button[data-cari-isi]');
+      if (isi) {
+        const el = document.getElementById('cariTeks');
+        if (el) {
+          el.value = isi.dataset.cariIsi || '';
+          el.focus();
+        }
+        jalankanCari();
+        return;
+      }
+    }
     const btn = ev.target && ev.target.closest
       ? ev.target.closest('button[data-peta-tabel]')
       : null;
