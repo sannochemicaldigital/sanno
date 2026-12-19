@@ -16,26 +16,42 @@
 
     <nav class="nav" id="mainNav"></nav>
 
-    <!-- ==================== PERINGATAN BACA-SAJA ==================== -->
+    <!-- ==================== PETUNJUK PEMAKAIAN ==================== -->
     <div class="card" style="border-left:4px solid #dc2626;">
-      <h3 style="margin:0;font-size:16px;">Peta Dampak Koreksi — Hanya Superadmin (BACA-SAJA)</h3>
-      <p style="font-size:13px;color:#6b7280;margin:6px 0 0;">
-        Halaman ini <b>tidak mengubah data apa pun</b>. Fungsinya memetakan dokumen
-        apa saja yang ikut terdampak sebelum Anda mengedit / menghapus / mengoreksi
-        tanggal, qty, item, harga, atau pembayaran. Ikuti daftar <b>Langkah</b>
-        dari atas ke bawah (hilir &rarr; hulu). Jangan pernah menghapus baris
-        langsung di SQL Editor.
+      <h3 style="margin:0;font-size:16px;">Koreksi Darurat — Hanya Superadmin</h3>
+      <p style="font-size:13px;color:#374151;margin:6px 0 0;">
+        Dipakai bila ada <b>salah input yang sudah tersimpan</b> (salah DO, salah SO,
+        salah jurnal, salah bayar, salah stok). Caranya:
+        <b>Langkah 1</b> — pilih masalahnya, lalu jalankan langkah bernomor di halaman
+        aplikasi yang disebut. <b>Langkah 2</b> — cari dokumennya untuk melihat dokumen
+        lain yang ikut terdampak. Halaman ini sendiri <b>tidak mengubah data</b>.
+        Jangan pernah menghapus baris langsung di SQL Editor.
       </p>
+    </div>
+
+    <!-- ==================== PANDUAN PERBAIKAN ==================== -->
+    <div class="card" id="panduanCard">
+      <h3 style="margin:0 0 4px;font-size:16px;">Langkah 1 — Pilih masalah yang terjadi</h3>
+      <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
+        Pilih jenis kesalahan yang paling mendekati, lalu ikuti langkah bernomor.
+        Setiap langkah menyebut halaman dan tombol yang harus diklik di aplikasi.
+      </p>
+      <select id="pilihKasus"
+              style="width:100%;max-width:680px;padding:8px 10px;border:1px solid #d0d5dd;border-radius:6px;font-size:14px;">
+        <option value="">— pilih masalah —</option>
+      </select>
+      <div id="panduanBox" style="margin-top:12px;"></div>
     </div>
 
     <!-- ==================== PENCARIAN DOKUMEN ==================== -->
     <div class="card">
-      <h3 style="margin:0 0 4px;font-size:16px;">Cari Dokumen</h3>
+      <h3 style="margin:0 0 4px;font-size:16px;">Langkah 2 — Cari dokumennya (opsional)</h3>
       <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
-        Ketik minimal 3 karakter: potongan nomor dokumen (mis. <b>DO-202611</b>,
-        <b>JV-202611-0001</b>, <b>GRN-202611</b>, <b>PAY-202611</b>,
-        <b>OPN-202611</b>, <b>BLD-202611</b>, <b>PR-202611</b>), SKU item,
-        atau nama partner. Maksimal 40 hasil.
+        Ketik minimal 3 karakter: nomor dokumen (mis. <b>DO-202612-0003</b>,
+        <b>SO-202612-0001</b>, <b>JV-202612-0001</b>, <b>PAY-202612</b>,
+        <b>OPK-202612</b>, <b>BLD-202612</b>, <b>PO-202612</b>), SKU item,
+        atau nama pelanggan/supplier. Lalu klik <b>Peta Dampak</b> pada baris hasil.
+        Maksimal 40 hasil.
       </p>
       <form id="form-cari" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <input type="text" id="cariTeks" maxlength="60" autocomplete="off"
@@ -97,34 +113,19 @@
       </div>
 
       <div class="card" id="dampakLangkahCard">
-        <h3 style="margin:0 0 4px;font-size:16px;">Langkah Kerja (Urutan Hilir &rarr; Hulu)</h3>
+        <h3 style="margin:0 0 4px;font-size:16px;">Urutan Perbaikan (kerjakan dari nomor 1)</h3>
         <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
-          Kerjakan dari nomor 1 ke bawah. Baris dengan tanda
-          <b style="color:#991b1b;">TERKUNCI</b> belum punya pembalik resmi —
-          <b>jangan</b> dihapus manual; catat sebagai kebutuhan koreksi Fase 1 / 2.
+          Setiap kartu = satu dokumen yang ikut terdampak. Tombol di dalam kartu membuka
+          halaman untuk memperbaikinya. Kartu bertanda
+          <b style="color:#991b1b;">TERKUNCI</b> belum punya tombol pembalik resmi —
+          <b>jangan</b> dihapus manual; catat nomornya dan laporkan ke pengembang.
         </p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th class="num">No</th>
-                <th>Dokumen</th>
-                <th>Tanggal</th>
-                <th>Status</th>
-                <th>Bisa?</th>
-                <th>Halaman</th>
-                <th>Aksi</th>
-                <th>RPC</th>
-              </tr>
-            </thead>
-            <tbody id="tbodyLangkah"></tbody>
-          </table>
-        </div>
+        <div id="daftarLangkah"></div>
         <div id="langkahCatatan" style="font-size:12px;color:#374151;margin:10px 0 0;"></div>
       </div>
 
       <div class="card" id="dampakSimpulCard">
-        <h3 style="margin:0 0 4px;font-size:16px;">Semua Simpul Terkait</h3>
+        <h3 style="margin:0 0 4px;font-size:16px;">Semua Dokumen Terkait (rincian)</h3>
         <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
           Semua dokumen yang ditemukan peta (kedalaman 0 = dokumen akar).
           Klik <b>Jadikan akar</b> untuk memetakan dokumen lain sebagai titik awal.
@@ -140,7 +141,7 @@
                 <th>Status</th>
                 <th class="num">Nominal / Qty</th>
                 <th>Periode</th>
-                <th>Bisa?</th>
+                <th>Bisa diperbaiki?</th>
                 <th>Aksi</th>
               </tr>
             </thead>
@@ -155,6 +156,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/koreksi-page.js?v=11.175"></script>
+  <script type="module" src="./js/koreksi-page.js?v=11.176"></script>
 </body>
 </html>
