@@ -159,7 +159,11 @@ export async function renderNav(navEl, activePage = null) {
     { page: 'cash-opname', href: './cash-opname.html', label: 'Opname Kas & Bank', perm: 'finance.cash_opname.view' },
     { page: 'payment-request', href: './payment-request.html', label: 'Payment Request', perm: 'finance.payment_request.view' },
     { page: 'reports',     href: './reports.html',     label: 'Laporan',      perm: 'reports.view' },
-    { page: 'settings',    href: './settings.html',    label: 'Pengaturan',   perm: 'admin.settings.view' }
+    { page: 'settings',    href: './settings.html',    label: 'Pengaturan',   perm: 'admin.settings.view' },
+    // v11.173 — KHUSUS SUPERADMIN: peta dampak koreksi (baca-saja). Halaman
+    //          hanya muncul untuk role superadmin karena page_access + permission
+    //          'koreksi.darurat.view' hanya diberikan ke superadmin (SQL-v11.173).
+    { page: 'koreksi',     href: './koreksi.html',     label: 'Koreksi Darurat', perm: 'koreksi.darurat.view' }
   ];
 
   const allowed = [];

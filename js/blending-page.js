@@ -6,8 +6,10 @@ import {
   previewBlend, executeBlend, listBlendBatches, getBlendBatch, cancelBlend
 } from './blending.js?v=11.151.1';
 import { listItems } from './items.js?v=11.80.1';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy / dd-mmm-yyyy (js/date-format.js)
+import { fmtTgl, fmtTglWaktu } from './date-format.js?v=11.175';
 
-const BUILD = 'v11.151.1';
+const BUILD = 'v11.175';
 console.log('[blending-page] build', BUILD);
 
 let inited = false;
@@ -46,16 +48,15 @@ function fmtRp(n) {
 function fmtQty(n, unit) {
   return fmt(n, 4) + (unit ? ' ' + unit : '');
 }
+// v11.169 — dd-mm-yyyy (contoh 18-12-2026), sebelumnya dd/mm/yyyy.
 function fmtDate(v) {
   if (!v) return '—';
-  const s = String(v).slice(0, 10);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
-  try { return new Date(v).toLocaleDateString('id-ID'); } catch { return esc(v); }
+  return fmtTgl(v, esc(v));
 }
+// Tanggal + jam lokal -> 18-12-2026 14:05
 function fmtDateTime(v) {
   if (!v) return '—';
-  try { return new Date(v).toLocaleString('id-ID'); } catch { return esc(v); }
+  return fmtTglWaktu(v, esc(v));
 }
 function todayISO() {
   const d = new Date();

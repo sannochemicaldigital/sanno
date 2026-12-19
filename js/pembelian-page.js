@@ -24,6 +24,8 @@
 import { requireAuth, logout, getSetting } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
+// v11.169 — format tanggal tampilan: dd-mmm-yyyy (js/date-format.js)
+import { fmtTglMmm } from './date-format.js?v=11.175';
 import { listPartners } from './partners.js';
 import { listItems } from './items.js';
 import { listBankCoaAccounts } from './bank-accounts.js';
@@ -33,10 +35,10 @@ import {
   approvePurchaseOrder, rejectPurchaseOrder, cancelPurchaseOrder, deletePurchaseOrder,
   receivePurchaseOrder, listPurchaseReceipts,
   defaultReceiveLines, toReceivePayload
-} from './purchase.js?v=11.162';
+} from './purchase.js?v=11.164';
 
-console.log('[pembelian-page] build v11.162.1');
-document.body.dataset.build = 'v11.162.1';
+console.log('[pembelian-page] build v11.164');
+document.body.dataset.build = 'v11.164';
 
 // ============================================================
 // UTIL
@@ -71,12 +73,10 @@ function inputNum(n) {
   if (!Number.isFinite(v) || v === 0) return '';
   return String(v).replace('.', ',');
 }
+// v11.169 — dd-mmm-yyyy (contoh 18-Des-2026)
 function fmtDate(d) {
   if (!d) return '—';
-  const s = String(d).slice(0, 10);
-  const dt = new Date(s + 'T00:00:00');
-  if (isNaN(dt)) return s;
-  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  return fmtTglMmm(d, String(d).slice(0, 10));
 }
 function todayStr() {
   const d = new Date();
@@ -179,7 +179,8 @@ const state = {
   grnDetail: null,
   grnLines: [],
   ppnDefault: 11,
-  ppnIncluded: false   // v11.162 — cermin checkbox #poPpnIncluded
+  ppnIncluded: false,  // v11.162 — cermin checkbox #poPpnIncluded
+  reapproval: false    // v11.164 — PO approved yang diubah wajib disetujui ulang
 };
 
 // ============================================================
@@ -370,7 +371,11 @@ async function loadPOs() {
 function poRowActions(r) {
   const st = r.status;
   const out = [];
-  if ((st === 'draft' || st === 'rejected') && state.perms.edit) out.push(btn('edit', 'Ubah', 'btn-secondary'));
+  // v11.164 — PO approved juga boleh diubah selama belum ada penerimaan barang
+  // (setelah disimpan status kembali Menunggu Approval).
+  const bisaUbah = st === 'draft' || st === 'rejected'
+    || (st === 'approved' && !r.invoice_id && Number(r.qty_received || 0) === 0);
+  if (bisaUbah && state.perms.edit) out.push(btn('edit', 'Ubah', 'btn-secondary'));
   if ((st === 'draft' || st === 'rejected') && state.perms.submit) out.push(btn('submit', 'Ajukan', 'btn-primary'));
   if (st === 'pending_approval' && state.perms.approve) {
     out.push(btn('approve', 'Setujui', 'btn-primary'));
@@ -531,6 +536,7 @@ function onItemPick(sel) {
 
 function resetForm() {
   state.editingId = null;
+  state.reapproval = false;
   document.getElementById('poFormTitle').textContent = 'Purchase Order Baru';
   document.getElementById('poSaveBtn').textContent = 'Simpan Draft';
   document.getElementById('poDate').value = todayStr();
@@ -557,7 +563,18 @@ function resetForm() {
 }
 
 
-// Buka form: poId = null → PO baru; poId = N → ubah draft/ditolak.
+// v11.164 — PO boleh diubah: draft / ditolak, ATAU approved yang belum ada
+// penerimaan barang & belum ada invoice hutang. Cadangan bila RPC di server
+// belum versi v11.164 (server tetap penentu akhir lewat save_purchase_order).
+function canEditPo(d) {
+  if (d.summary?.can_edit) return true;
+  return d.header?.status === 'approved'
+    && !d.header?.invoice_id
+    && Number(d.summary?.receipt_count || 0) === 0;
+}
+
+// Buka form: poId = null → PO baru; poId = N → ubah draft/ditolak/approved
+// (v11.164: approved hanya bila belum ada penerimaan barang).
 async function openForm(poId) {
   resetForm();
   const card = document.getElementById('poFormCard');
@@ -566,11 +583,13 @@ async function openForm(poId) {
   if (poId) {
     try {
       const d = await getPurchaseOrder(poId);
-      if (!d.summary?.can_edit) {
+      if (!canEditPo(d)) {
         toast('PO ' + d.header.po_no + ' tidak bisa diubah (status ' + d.header.status + ')', true);
         return;
       }
       state.editingId = poId;
+      // v11.164 — PO approved: setelah disimpan status kembali Menunggu Approval.
+      state.reapproval = d.header.status === 'approved';
       document.getElementById('poFormTitle').textContent = 'Ubah PO ' + d.header.po_no;
       document.getElementById('poSaveBtn').textContent = 'Simpan Perubahan';
       document.getElementById('poDate').value = d.header.po_date || todayStr();
@@ -678,6 +697,10 @@ function updateFormHint() {
   const pay = document.getElementById('poPaymentType').value;
   const incl = document.getElementById('poPpnIncluded').checked;
   const msgs = [];
+  // v11.164 — PO approved yang diedit wajib disetujui ulang.
+  if (state.reapproval) {
+    msgs.push('PO ini sudah DISETUJUI. Setelah disimpan, status kembali ke Menunggu Approval dan wajib disetujui ulang (bukan oleh pembuat/pengaju PO) sebelum barang bisa diterima.');
+  }
   if (cur === 'USD') {
     msgs.push('PO USD: PPN tidak dibebankan di PO, isi kurs sesuai invoice supplier. Hutang masuk akun 2-1101 dan pembelian cash dibayar dari rekening USD (1-1120). Opsi harga sudah termasuk PPN tidak tersedia untuk PO USD.');
   }
@@ -822,8 +845,11 @@ async function onSubmitForm(ev) {
     const payload = buildPoPayload();
 
     if (state.editingId) {
-      await savePurchaseOrder(state.editingId, payload);
-      toast('Perubahan PO tersimpan');
+      const res = await savePurchaseOrder(state.editingId, payload);
+      // v11.164 — PO approved yang diubah kembali ke Menunggu Approval.
+      toast(res?.reapproval
+        ? 'Perubahan PO tersimpan — status kembali Menunggu Approval (wajib disetujui ulang)'
+        : 'Perubahan PO tersimpan');
     } else {
       const res = await createPurchaseOrder(payload);
       toast('PO ' + (res?.po_no || 'baru') + ' dibuat sebagai draft');

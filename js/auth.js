@@ -26,6 +26,10 @@ import { installProfileChip } from './profile-chip.js';
 // Dipasang di sini karena auth.js dimuat SEMUA halaman aplikasi.
 // Lihat js/searchable-select.js.
 import { installSearchableSelects } from './searchable-select.js?v=11.161';
+// v11.175 — format tanggal tampilan (Pengaturan > Sistem). Dimuat di requireAuth()
+// supaya SEMUA halaman (termasuk halaman cetak) merender tanggal dengan format
+// pilihan admin. Modul ini tidak pernah melempar error.
+import { muatFormatTanggal } from './date-format.js?v=11.175';
 
 installMobileTableLabels();
 installProfileChip({ getAccount, getMyEmailContact, logout });
@@ -372,6 +376,9 @@ export async function requireAuth() {
     window.location.href = './index.html';
     return null;
   }
+  // v11.175 — ambil format tanggal dari Pengaturan SEBELUM halaman merender
+  // (sekali per halaman; gagal jaringan tidak memblokir halaman).
+  await muatFormatTanggal();
   return session.user;
 }
 

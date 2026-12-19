@@ -14,6 +14,9 @@ import {
 } from './bank-accounts.js';
 import { hasPermission } from './permissions.js';
 import { supabase } from './supabase-client.js';
+// v11.169 — format tanggal tampilan (js/date-format.js)
+// v11.175 — format kini diatur di tab Sistem (setting date_format)
+import { fmtTgl, fmtTglWaktu, aturFormatTanggal } from './date-format.js?v=11.175';
 
 // ============================================================
 // AUDIT LOG
@@ -138,7 +141,7 @@ async function loadAudit(append = false) {
 }
 
 function renderAuditRow(r) {
-  const ts = r.created_at ? new Date(r.created_at).toLocaleString('id-ID') : '—';
+  const ts = r.created_at ? fmtTglWaktu(r.created_at) : '—';
   const userName = r.user_name || r.user_email || r.user_id || '—';
   const entityId = r.entity_id != null ? r.entity_id : '—';
   const payloadStr = r.payload ? JSON.stringify(r.payload, null, 2) : '{}';
@@ -290,7 +293,8 @@ async function renderSettings() {
   const current = await getAllSettings();
 
   form.innerHTML = SETTING_DEFS.map(def => {
-    const val = current[def.key]?.value ?? '';
+    // v11.175 — bila baris setting belum ada di DB, pakai nilai bawaan def.default
+    const val = current[def.key]?.value ?? def.default ?? '';
     let input;
     if (def.type === 'select') {
       input = `<select name="${def.key}" style="width:100%;padding:10px;border:1px solid #d0d5dd;border-radius:8px;">
@@ -322,6 +326,14 @@ async function onSaveSettings(e) {
     for (const def of SETTING_DEFS) {
       const input = form.querySelector(`[name="${def.key}"]`);
       if (input) await updateSetting(def.key, input.value);
+    }
+    // v11.175 — format tanggal yang baru langsung dipakai (tanpa reload):
+    // modul date-format + cache localStorage ikut diperbarui, lalu segarkan
+    // daftar yang sudah ter-render di tab lain halaman ini.
+    aturFormatTanggal(form.querySelector('[name="date_format"]')?.value);
+    try { await renderUsers(); } catch (e) { /* abaikan */ }
+    if (auditInitialized && auditCanView) {
+      try { await reloadAudit(); } catch (e) { /* abaikan */ }
     }
     toast('✓ Pengaturan tersimpan');
   } catch (err) {
@@ -453,19 +465,16 @@ async function copyTempPassword() {
   }
 }
 
+// v11.169 — dd-mm-yyyy (contoh 18-12-2026), sebelumnya dd/mm/yyyy.
 function fmtDate(v) {
   if (!v) return '';
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return String(v).slice(0, 10);
-  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  return fmtTgl(v, String(v).slice(0, 10));
 }
 
+// Tanggal + jam lokal -> 18-12-2026 14:05
 function fmtDateTime(v) {
   if (!v) return '';
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return String(v);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  return `${fmtDate(v)} ${hm}`;
+  return fmtTglWaktu(v, String(v));
 }
 
 async function startEditUser(id) {
@@ -1078,7 +1087,7 @@ async function renderPeriods() {
               <td style="padding:8px;font-weight:600;">${monthNames[p.month-1]} ${p.year}</td>
               <td style="padding:8px;">${esc(p.notes || '—')}</td>
               <td style="padding:8px;">${esc(p.profiles?.full_name || p.profiles?.email || '—')}</td>
-              <td style="padding:8px;color:#6b7280;">${new Date(p.locked_at).toLocaleDateString('id-ID')}</td>
+              <td style="padding:8px;color:#6b7280;">${esc(fmtTgl(p.locked_at, String(p.locked_at || '')))}</td>
               <td style="padding:8px;text-align:center;">
                 <button class="btn btn-danger" style="padding:4px 10px;font-size:12px;"
                         data-unlock="${p.id}" data-period="${monthNames[p.month-1]} ${p.year}">

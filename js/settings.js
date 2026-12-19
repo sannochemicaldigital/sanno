@@ -1,6 +1,8 @@
 // js/settings.js
 import { supabase } from './supabase-client.js';
 import { getSetting } from './auth.js';
+// v11.175 — pilihan format tanggal tampilan (satu sumber dengan js/date-format.js)
+import { FORMAT_TANGGAL_OPTIONS, FORMAT_TANGGAL_DEFAULT } from './date-format.js?v=11.175';
 
 // Daftar setting yang bisa diatur admin
 export const SETTING_DEFS = [
@@ -29,6 +31,16 @@ export const SETTING_DEFS = [
       { value: 'gudang', label: 'Gudang' }
     ],
     help: 'Role yang bertanggung jawab menandai DO sebagai delivered.'
+  },
+  {
+    // v11.175 — format tanggal tampilan, berlaku untuk SEMUA halaman + cetak.
+    key: 'date_format',
+    label: 'Format Tanggal Tampilan',
+    type: 'select',
+    options: FORMAT_TANGGAL_OPTIONS,
+    default: FORMAT_TANGGAL_DEFAULT,
+    help: 'Berlaku untuk semua tanggal di layar maupun dokumen cetak ' +
+      '(tabel, kartu, dialog, invoice, DO, laporan). Nilai di database tetap YYYY-MM-DD.'
   }
 ];
 

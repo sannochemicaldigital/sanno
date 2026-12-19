@@ -11,6 +11,8 @@ import {
 // Fungsi data layer ini sama dengan yang dipakai halaman Jurnal
 // (RPC delete_journal_with_lock, guard periode di server).
 import { deleteJournal } from './journals.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy (js/date-format.js)
+import { fmtTgl } from './date-format.js?v=11.175';
 
 // ============================================================
 // STATE
@@ -54,15 +56,14 @@ function fmtValas(n) {
     minimumFractionDigits: 2, maximumFractionDigits: 2
   });
 }
-// YYYY-MM-DD -> dd/mm/yyyy
+// v11.169 — YYYY-MM-DD -> dd-mm-yyyy (sebelumnya dd/mm/yyyy)
 function tgl(s) {
   if (!s) return '';
-  const p = String(s).slice(0, 10).split('-');
-  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(s);
+  return fmtTgl(s, String(s));
 }
 function periodLabel(from, to) {
   if (!from && !to) return 'Semua periode';
-  return `${from || '...'} s/d ${to || '...'}`;
+  return `${from ? tgl(from) : '...'} s/d ${to ? tgl(to) : '...'}`;
 }
 
 // ============================================================
@@ -732,7 +733,7 @@ async function loadCashflow() {
 
     detailBody.innerHTML = rows.map(r => `
       <tr>
-        <td data-label="Tanggal">${esc(r.journal_date)}</td>
+        <td data-label="Tanggal">${esc(tgl(r.journal_date))}</td>
         <td data-label="No">${esc(r.journal_no)}</td>
         <td data-label="Akun">${esc(r.account_code)} — ${esc(r.account_name)}</td>
         <td data-label="Deskripsi">${esc(r.description || '')}</td>
@@ -752,7 +753,7 @@ async function loadCashflow() {
 async function loadAging() {
   const tbody = document.getElementById('tbody-ar');
   const tfoot = document.getElementById('tfoot-ar');
-  document.getElementById('arPeriod').textContent = `Per ${state.to || new Date().toISOString().slice(0, 10)}`;
+  document.getElementById('arPeriod').textContent = `Per ${tgl(state.to || new Date().toISOString().slice(0, 10))}`;
   tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   try {
     const rows = await agingPiutang({ asOf: state.to || null });
@@ -790,7 +791,7 @@ async function loadAging() {
 async function loadAgingHutang() {
   const tbody = document.getElementById('tbody-ap');
   const tfoot = document.getElementById('tfoot-ap');
-  document.getElementById('apPeriod').textContent = `Per ${state.to || new Date().toISOString().slice(0, 10)}`;
+  document.getElementById('apPeriod').textContent = `Per ${tgl(state.to || new Date().toISOString().slice(0, 10))}`;
   tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   try {
     const rows = await agingHutang({ asOf: state.to || null });
@@ -925,7 +926,7 @@ async function loadLabaRugi() {
 async function loadNeraca() {
   const tbody = document.getElementById('tbody-nc');
   const status = document.getElementById('ncStatus');
-  document.getElementById('ncPeriod').textContent = `Per ${state.to || new Date().toISOString().slice(0, 10)}`;
+  document.getElementById('ncPeriod').textContent = `Per ${tgl(state.to || new Date().toISOString().slice(0, 10))}`;
   tbody.innerHTML = '<tr><td style="text-align:center;color:#9ca3af;">Memuat...</td></tr>';
   status.innerHTML = '';
   try {
@@ -985,6 +986,7 @@ function printReport() {
 
   const params = new URLSearchParams();
   params.set('type', type);
+  params.set('v', '11.169');   // v11.169 — paksa browser ambil reports-print.html terbaru
   if (state.from) params.set('from', state.from);
   if (state.to) params.set('to', state.to);
 

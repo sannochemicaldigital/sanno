@@ -11,8 +11,29 @@
 // Kolom "Aksi" dan kolom checkbox (header kosong) otomatis dilewati.
 // Sel ber-class "num" dikonversi dari format id-ID (1.234,56) ke angka CSV
 // (1234.56) supaya bisa langsung di-SUM di Excel.
+// v11.169 — jam cetak memakai format Indonesia (dd-mm-yyyy HH:MM).
+// v11.175 — format tampilan diatur admin (Pengaturan > Sistem > date_format).
+//   EXPORT CSV: SEMUA bentuk tampilan tanggal (18-12-2026, 18/12/2026,
+//   18-Des-2026, 18 Desember 2026, 2026-12-18) dikembalikan ke ISO
+//   (YYYY-MM-DD, jam tetap " HH:MM") supaya rumus spreadsheet tetap jalan.
+//   CETAK A4: memakai tampilan apa adanya sesuai format pilihan admin.
+
+import { fmtTglWaktu, tglKeIso } from './date-format.js?v=11.175';
 
 const SKIP_HEADERS = new Set(['aksi', '']);
+
+// "18-12-2026" -> "2026-12-18", "18-12-2026 14:05" -> "2026-12-18 14:05",
+// "18/12/2026" / "18-Des-2026" / "18 Desember 2026" -> "2026-12-18".
+// Teks lain (termasuk yang sudah ISO) dibiarkan apa adanya.
+// (diekspor supaya bisa diuji di Node — tidak dipakai halaman lain)
+export function tglKeCsv(text) {
+  const t = clean(text);
+  if (/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2})?$/.test(t)) return t;   // sudah ISO
+  const m = /^(.*\d{4})( \d{2}:\d{2})?$/.exec(t);
+  if (!m) return text;
+  const iso = tglKeIso(m[1]);
+  return iso ? iso + (m[2] || '') : text;
+}
 
 export function csvEscape(v) {
   if (v === null || v === undefined) return '';
@@ -134,7 +155,8 @@ export function exportTableCsv(sel, opts = {}) {
   if (!m.rows.length) { flash('Tidak ada baris untuk diekspor', true); return false; }
   const base = opts.name || slug(opts.title || m.title);
   const ts = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  downloadCSV(`${base}-${ts}.csv`, m.headers, m.rows);
+  const rowsCsv = m.rows.map(r => r.map(tglKeCsv));
+  downloadCSV(`${base}-${ts}.csv`, m.headers, rowsCsv);
   flash(`✓ Export ${m.rows.length} baris ke CSV`);
   return true;
 }
@@ -181,7 +203,7 @@ export function printTableA4(sel, opts = {}) {
       <thead><tr>${head}</tr></thead>
       <tbody>${body}</tbody>
     </table>
-    <div class="foot"><span>Total baris: ${m.rows.length}</span><span>Dicetak: ${escHtml(new Date().toLocaleString('id-ID'))}</span></div>
+    <div class="foot"><span>Total baris: ${m.rows.length}</span><span>Dicetak: ${escHtml(fmtTglWaktu(new Date()))}</span></div>
   </div>
 </body></html>`;
 

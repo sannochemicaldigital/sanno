@@ -6,6 +6,8 @@
 // Catatan: tidak memakai input-clear.js supaya input di dalam tabel (10 kolom)
 // tidak dibungkus span 100% dan lebar kolom tetap stabil.
 import { requireAuth, logout } from './auth.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy (js/date-format.js)
+import { fmtTgl, fmtTglWaktu } from './date-format.js?v=11.175';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 import {
@@ -24,7 +26,7 @@ import {
   getSelisihAccountBalance
 } from './cash-bank-opname.js';
 
-const BUILD = 'v11.27.0';
+const BUILD = 'v11.175';
 document.body.dataset.build = BUILD;
 console.log('[cash-opname-page] build', BUILD);
 
@@ -59,14 +61,15 @@ function esc(s) {
 function fmt(n) {
   return Number(n || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
 }
+// v11.169 — dd-mm-yyyy (contoh 18-12-2026), sebelumnya dd/mm/yyyy.
 function fmtDate(iso) {
   if (!iso) return '—';
-  const p = String(iso).slice(0, 10).split('-');
-  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(iso);
+  return fmtTgl(iso, String(iso));
 }
+// Tanggal + jam lokal -> 18-12-2026 14:05
 function fmtDateTime(ts) {
   if (!ts) return '—';
-  try { return new Date(ts).toLocaleString('id-ID'); } catch { return esc(ts); }
+  return fmtTglWaktu(ts, esc(ts));
 }
 function todayISO() {
   const d = new Date();

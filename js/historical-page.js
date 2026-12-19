@@ -2,6 +2,8 @@
 import { supabase } from './supabase-client.js';
 import { requireAuth, getCurrentRole, logout, checkSessionState } from './auth.js';
 import { hasPermission } from './permissions.js';
+// v11.169 — format tanggal tampilan: dd-mmm-yyyy (js/date-format.js)
+import { fmtTglMmm } from './date-format.js?v=11.175';
 
 // ============================================================
 // UTIL
@@ -27,11 +29,10 @@ function fmtInt(n) {
   if (n === null || n === undefined) return '—';
   return Number(n).toLocaleString('id-ID');
 }
+// v11.169 — dd-mmm-yyyy (contoh 18-Des-2026)
 function fmtDate(d) {
   if (!d) return '—';
-  const dt = new Date(d + 'T00:00:00');
-  if (isNaN(dt)) return d;
-  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  return fmtTglMmm(d, String(d));
 }
 function statusBadge(s) {
   const map = {

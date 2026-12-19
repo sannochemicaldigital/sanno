@@ -17,7 +17,7 @@ import { hasPermission } from './permissions.js';
 
 // Penanda build untuk mendeteksi cache browser basi setelah deploy.
 // Kalau di console masih muncul versi lama, halaman masih dari cache.
-document.body.dataset.build = '11.166.1';
+document.body.dataset.build = '11.170';
 console.log('[master] build v11.166.1 — v11.166: field "Nama di Dokumen Jual" dihapus; '
   + 'tampilan "Jual:" & "Nama jual lama" dihapus; pencarian pakai SKU/nama/nama beli/kemasan; '
   + 'edit item = nama, nama dokumen beli, min stok, kemasan.');
@@ -982,6 +982,17 @@ async function onSubmitItem(e) {
   btn.disabled = true;
   let reopenId = null;          // v11.134 — kartu profil dibuka lagi setelah edit
   try {
+    // v11.170 — kemasan lama (Isi Kemasan kg/ltr) hanya berlaku untuk satuan
+    // kg/ltr. Satuan lain (mis. pcs) ditampilkan apa adanya tanpa drum/kg.
+    const unitNow = String(f.unit.value || '').trim().toLowerCase();
+    const isPackUnit = unitNow === 'ltr' || unitNow === 'liter' || unitNow === 'lt'
+      || unitNow === 'kg' || unitNow === 'kilogram' || unitNow === 'kgs' || unitNow === 'kilo';
+    if (!isPackUnit && (f.packaging_isi_kg.value.trim() || f.packaging_isi_ltr.value.trim())) {
+      throw new Error(
+        `Satuan ${f.unit.value || 'pcs'} tidak memakai Isi Kemasan (kg)/(ltr) — kosongkan kolom isi kemasan. `
+        + 'Kemasan bernama untuk satuan ini diatur lewat "Opsi kemasan" di kartu item.'
+      );
+    }
     if (state.editingItemId) {
       // v11.134 — mode edit: RPC update_item_master (nama, nama dokumen, min
       // stok, kemasan). SKU & satuan tidak ikut dikirim sama sekali.

@@ -1,5 +1,7 @@
 // js/journals.js
 import { supabase } from './supabase-client.js';
+// v11.169 — pesan error tanggal memakai format Indonesia (fungsi murni, tanpa DOM)
+import { fmtTgl } from './date-format.js?v=11.175';
 
 // ============================================================
 // KURS
@@ -312,13 +314,13 @@ export async function reverseJournal(journalId, journalDate = null) {
   const today = new Date().toISOString().slice(0, 10);
   const trxDate = String(journalDate || today).trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(trxDate)) {
-    throw new Error('Tanggal reversal tidak valid (format YYYY-MM-DD)');
+    throw new Error('Tanggal reversal tidak valid');
   }
   if (trxDate > today) {
-    throw new Error(`Tanggal reversal (${trxDate}) tidak boleh melewati hari ini (${today})`);
+    throw new Error(`Tanggal reversal (${fmtTgl(trxDate)}) tidak boleh melewati hari ini (${fmtTgl(today)})`);
   }
   if (await isPeriodLocked(trxDate)) {
-    throw new Error(`Periode ${trxDate.slice(0,7)} sudah dikunci. Tidak bisa reversal bertanggal ${trxDate}.`);
+    throw new Error(`Periode ${trxDate.slice(0,7)} sudah dikunci. Tidak bisa reversal bertanggal ${fmtTgl(trxDate)}.`);
   }
 
   const reversedLines = original.lines.map(l => ({

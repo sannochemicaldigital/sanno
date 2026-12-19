@@ -3,13 +3,15 @@ import { supabase } from './supabase-client.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission, hasAnyPermission, preloadPermissions } from './permissions.js';
+// v11.169 — format tanggal tampilan: dd-mmm-yyyy / dd-mm-yyyy (js/date-format.js)
+import { fmtTglMmm, fmtTglWaktu } from './date-format.js?v=11.175';
 import { agingPiutang } from './reports.js';
 // v11.90 — form mini "Tambah Pelanggan Baru" (finance & supervisor).
 import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 
 // Penanda build: muncul di console + atribut <body data-build>.
 // Dipakai untuk memastikan browser TIDAK memuat versi lama dari cache.
-const BUILD = 'v11.166';
+const BUILD = 'v11.175';
 document.body.dataset.build = BUILD;
 console.info('[piutang-page] build ' + BUILD +
   ' — v11.90: tombol "+ Pelanggan Baru" (finance/supervisor; Master tetap admin)' +
@@ -54,11 +56,10 @@ function fmtInt(n) {
   if (n === null || n === undefined) return '—';
   return Number(n).toLocaleString('id-ID');
 }
+// v11.169 — dd-mmm-yyyy (contoh 18-Des-2026)
 function fmtDate(d) {
   if (!d) return '—';
-  const dt = new Date(d + 'T00:00:00');
-  if (isNaN(dt)) return d;
-  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  return fmtTglMmm(d, String(d));
 }
 function statusBadge(s) {
   const map = {
@@ -564,7 +565,7 @@ async function openDetail(invoiceId) {
         <td data-label="Ref" style="font-size:12px;">${esc(p.reference_no || '')}</td>
         <td data-label="Catatan" style="font-size:12px;">${esc(p.note || '')}</td>
         <td data-label="Jurnal">${jurnalCell(p)}</td>
-        <td data-label="Oleh" style="font-size:11px;color:#6b7280;">${p.created_at ? new Date(p.created_at).toLocaleString('id-ID') : '—'}</td>
+        <td data-label="Oleh" style="font-size:11px;color:#6b7280;">${p.created_at ? fmtTglWaktu(p.created_at) : '—'}</td>
       </tr>
     `).join('');
 
@@ -919,7 +920,7 @@ function renderPaymentsTable(rows) {
       <td data-label="Metode">${esc(r.method)}</td>
       <td data-label="Rekening" style="font-size:12px;">${esc(r.account?.code || '')} ${esc(r.account?.name || '')}</td>
       <td data-label="Ref" style="font-size:12px;">${esc(r.reference_no || '')}</td>
-      <td data-label="Oleh" style="font-size:11px;color:#6b7280;">${r.created_at ? new Date(r.created_at).toLocaleString('id-ID') : '—'}</td>
+      <td data-label="Oleh" style="font-size:11px;color:#6b7280;">${r.created_at ? fmtTglWaktu(r.created_at) : '—'}</td>
       <td data-label="Jurnal" style="font-size:11px;">${journalBadge(r)}</td>
       <td data-label="Aksi">
         ${state.canDeletePayment
@@ -1399,7 +1400,7 @@ function renderSoInvoices(rows) {
     btn.addEventListener('click', () => {
       const soId = Number(btn.dataset.printSo);
       if (!soId) return;
-      window.open(`./invoice-print.html?id=${soId}`, '_blank');
+      window.open(`./invoice-print.html?id=${soId}&v=11.169`, '_blank');
     });
   });
 

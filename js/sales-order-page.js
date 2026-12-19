@@ -22,6 +22,8 @@ import { supabase } from './supabase-client.js';
 // v11.90 — form mini "Tambah Pelanggan Baru" (supervisor & admin/superadmin;
 // role sales TIDAK melihatnya karena belum diizinkan menambah partner).
 import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
+// v11.169 — format tanggal tampilan: dd-mmm-yyyy (js/date-format.js)
+import { fmtTglMmm } from './date-format.js?v=11.175';
 
 // ============================================================
 // BUILD — naikkan tiap kali file ini diubah, dan samakan ?v= di
@@ -81,7 +83,7 @@ import { mountQuickAddPartner } from './partner-quick-add.js?v=11.92.3';
 // set_so_ppn_included SESUDAH draft tersimpan (SQL-v11.137). Semua angka PPN
 // final tetap dihitung so_recalc_totals() saat submit approval, sehingga
 // form hanya menampilkan pratinjau dengan rumus yang sama.
-const BUILD = 'v11.166';
+const BUILD = 'v11.175';
 document.body.dataset.build = BUILD;
 console.log('[sales-order-page] build', BUILD);
 
@@ -178,11 +180,10 @@ function includePpnBadge(so) {
     + 'display:inline-block;margin-left:2px;" '
     + 'title="Harga jual sudah termasuk PPN">INCL. PPN</span>';
 }
+// v11.169 — dd-mmm-yyyy (contoh 18-Des-2026)
 function fmtDate(d) {
   if (!d) return '—';
-  return new Date(d).toLocaleDateString('id-ID', {
-    day: '2-digit', month: 'short', year: 'numeric'
-  });
+  return fmtTglMmm(d, '—');
 }
 
 // v11.133 — catatan penolakan pada SO draft. reject_so() mengembalikan status
@@ -1526,7 +1527,7 @@ async function renderSOList() {
               ${String(so.currency || 'IDR').trim().toUpperCase() === 'USD'
                 ? `<div style="color:#6b7280;font-size:11px;">@ ${fmtKurs(so.exchange_rate)} · ${fmt(so.grand_total_idr)}</div>`
                 : ''}
-              <div style="color:#6b7280;font-size:12px;">${so.so_date}</div>
+              <div style="color:#6b7280;font-size:12px;">${fmtDate(so.so_date)}</div>
             </div>
           </div>
           ${rejectNote(so)}
@@ -1723,5 +1724,5 @@ async function onCancel(soId) {
 // INVOICE
 // ============================================================
 function onInvoice(soId) {
-  window.open(`./invoice-print.html?id=${soId}`, '_blank');
+  window.open(`./invoice-print.html?id=${soId}&v=11.169`, '_blank');
 }

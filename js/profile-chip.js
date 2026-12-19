@@ -28,8 +28,10 @@
 // ============================================================================
 
 import { updateUser, setUserEmail, AVAILABLE_ROLES } from './users.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy / dd-mm-yyyy HH:MM (js/date-format.js)
+import { fmtTgl, fmtTglWaktu } from './date-format.js?v=11.175';
 
-const BUILD = 'v11.148.1';
+const BUILD = 'v11.175';
 
 // v11.148 — EDIT PROFIL hanya untuk role ini (keputusan pemilik: "sementara
 // hanya admin yang bisa edit"). Server juga memeriksa hal yang sama di RPC
@@ -76,19 +78,16 @@ function svgOrang(ukuran) {
   </svg>`;
 }
 
+// v11.169 — dd-mm-yyyy (contoh 18-12-2026), sebelumnya dd/mm/yyyy.
 function fmtTanggal(nilai) {
   if (!nilai) return '—';
-  const d = new Date(nilai);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('id-ID', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return fmtTgl(nilai, '—');
 }
 
+// Tanggal + jam lokal -> 18-12-2026 14:05
 function fmtWaktu(nilai) {
   if (!nilai) return '—';
-  const d = new Date(nilai);
-  if (Number.isNaN(d.getTime())) return '—';
-  const jam = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-  return `${fmtTanggal(nilai)} ${jam}`;
+  return fmtTglWaktu(nilai, '—');
 }
 
 // ============================================================

@@ -4,6 +4,8 @@ import { renderNav, requirePageAccess } from './access.js';
 import { listItems } from './items.js';
 import { createCashSale, listCashSales } from './kasir.js';
 import { supabase } from './supabase-client.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy (js/date-format.js)
+import { fmtTgl } from './date-format.js?v=11.175';
 
 const state = {
   items: [],
@@ -163,7 +165,7 @@ async function renderList() {
           </div>
           <div style="text-align:right;font-size:13px;">
             <div>${fmt(c.grand_total)}</div>
-            <div style="color:#6b7280;font-size:12px;">${c.cash_date}</div>
+            <div style="color:#6b7280;font-size:12px;">${esc(fmtTgl(c.cash_date, String(c.cash_date || '')))}</div>
           </div>
         </div>
       </div>

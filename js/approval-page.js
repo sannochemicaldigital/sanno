@@ -11,6 +11,8 @@ import {
   getApprovalBadges
 } from './approval.js?v=11.167';
 import { getVendorRequestInfo } from './payment-request.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy / dd-mmm-yyyy (lihat js/date-format.js)
+import { fmtTgl, fmtTglWaktu } from './date-format.js?v=11.175';
 
 // v11.133 — reject SO mengembalikan status ke DRAFT (bisa diedit & diajukan
 // ulang oleh sales); lihat SQL-v11.133. Label PPN tetap seperti v11.126.
@@ -20,7 +22,7 @@ import { getVendorRequestInfo } from './payment-request.js';
 // panel detail PO (termasuk DPP/PPN include PPN & kurs USD), tombol
 // Setujui/Tolak. Data dari RPC pembelian v11.71/v11.73 (js/purchase.js),
 // badge menu & tab dari get_approval_badges() (SQL/SQL-v11.167).
-const BUILD = 'v11.167';
+const BUILD = 'v11.175';
 document.body.dataset.build = BUILD;
 console.log('[approval-page] build', BUILD);
 
@@ -132,14 +134,15 @@ function soLabel(so) {
   const usd = Number(so.grand_total || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
   return `${so.so_no} (USD ${usd} @ ${fmtKurs(so.exchange_rate)})`;
 }
+// v11.169 — dd-mm-yyyy (contoh 18-12-2026), sebelumnya dd/mm/yyyy.
 function fmtDate(iso) {
   if (!iso) return '—';
-  const p = String(iso).slice(0, 10).split('-');
-  return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : String(iso);
+  return fmtTgl(iso, String(iso));
 }
+// Tanggal + jam lokal -> 18-12-2026 14:05
 function fmtDateTime(ts) {
   if (!ts) return '—';
-  try { return new Date(ts).toLocaleString('id-ID'); } catch { return String(ts); }
+  return fmtTglWaktu(ts, String(ts));
 }
 
 // ============================================================
@@ -369,7 +372,7 @@ async function renderList() {
             <div style="text-align:right;font-size:13px;">
               <div>${fmtCur(so.grand_total, cur)}</div>
               ${kursInfoHtml(so)}
-              <div style="color:#6b7280;font-size:12px;">${so.so_date}</div>
+              <div style="color:#6b7280;font-size:12px;">${fmtDate(so.so_date)}</div>
             </div>
           </div>
           ${so.status === 'approved' ? '<div style="font-size:12px;color:#6b7280;margin-top:4px;">Menunggu gudang mark delivered.</div>' : ''}

@@ -7,6 +7,8 @@ import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
 import { parseBankStatementCsv, summarizeStatement } from './bank-recon-csv.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy / dd-mmm-yyyy (js/date-format.js)
+import { fmtTglMmm } from './date-format.js?v=11.175';
 import { createJournal } from './journals.js';
 import { listAccounts } from './accounts.js';
 import { listPartners } from './partners.js';
@@ -45,11 +47,10 @@ function fmtMoney(n, cur) {
   const c = normCurrency(cur);
   return c === 'IDR' ? txt : `${c} ${txt}`;
 }
+// v11.169 — dd-mmm-yyyy (contoh 18-Des-2026)
 function fmtDate(d) {
   if (!d) return '—';
-  const dt = new Date(String(d).slice(0, 10) + 'T00:00:00');
-  if (isNaN(dt)) return String(d);
-  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  return fmtTglMmm(d, String(d));
 }
 function dayDiff(a, b) {
   const da = new Date(String(a).slice(0, 10) + 'T00:00:00');
@@ -1441,7 +1442,7 @@ function addKursSingle() {
   const valEl = document.getElementById('kursValue');
   const iso = dateEl ? String(dateEl.value || '').slice(0, 10) : '';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
-    toast('Isi tanggal mulai berlaku KMK (format YYYY-MM-DD).', true);
+    toast('Isi tanggal mulai berlaku KMK lewat pemilih tanggal.', true);
     if (dateEl) dateEl.focus();
     return;
   }

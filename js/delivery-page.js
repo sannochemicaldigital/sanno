@@ -7,13 +7,15 @@ import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
 import { markDelivered, cancelDO, updateDODate } from './delivery.js';
 import { supabase } from './supabase-client.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy / dd-mmm-yyyy (js/date-format.js)
+import { fmtTgl, fmtTglHari, fmtTglWaktu } from './date-format.js?v=11.175';
 
 // v11.136 — CATATAN DO (delivery_orders.note_do).
 // Tombol "📝 Catatan" untuk gudang/finance/supervisor/admin+ (izin
 // delivery.note). Catatan disimpan lewat RPC set_do_note dan tercetak di
 // Delivery Order. Kolom lama delivery_orders.notes tetap log internal
 // (cancel / void SO / alasan ubah tanggal) dan TIDAK ditimpa dari UI ini.
-const BUILD = 'v11.166';
+const BUILD = 'v11.175';
 document.body.dataset.build = BUILD;
 console.log('[delivery-page] build', BUILD);
 
@@ -40,13 +42,10 @@ function fmtCountdown(sec) {
   return `${pad(h)}:${pad(m)}:${pad(s)}`;
 }
 
-// --- helper: format timestamp ke "YYYY-MM-DD HH:MM" lokal ---
+// --- helper: format timestamp ke "dd-mm-yyyy HH:MM" lokal (v11.169) ---
 function fmtTs(ts) {
   if (!ts) return '—';
-  const d = new Date(ts);
-  if (isNaN(d.getTime())) return '—';
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return fmtTglWaktu(ts, '—');
 }
 
 // --- RPC: get_do_with_expiry ---
@@ -254,7 +253,7 @@ function renderCard(d) {
           <span style="font-size:13px;">SO ${esc(d.so_no || '')} · ${esc(d.partner_name || '')}</span>
         </div>
         <div style="text-align:right;font-size:13px;">
-          <div style="color:#6b7280;font-size:12px;">Tanggal kirim: <b>${esc(d.do_date)}</b></div>
+          <div style="color:#6b7280;font-size:12px;">Tanggal kirim: <b>${esc(fmtTgl(d.do_date, String(d.do_date || '')))}</b></div>
         </div>
       </div>
       ${expiryHtml}
@@ -326,12 +325,12 @@ function stopTick() {
 
 function onPrint(doId) {
   if (!state.canPrint) { toast('Tidak ada akses cetak DO', true); return; }
-  window.open(`./delivery-print.html?id=${doId}`, '_blank');
+  window.open(`./delivery-print.html?id=${doId}&v=11.169`, '_blank');
 }
 
 function onInvoice(soId) {
   if (!state.canPrint) { toast('Tidak ada akses invoice', true); return; }
-  window.open(`./invoice-print.html?id=${soId}`, '_blank');
+  window.open(`./invoice-print.html?id=${soId}&v=11.169`, '_blank');
 }
 
 async function onDeliver(doId) {
@@ -389,13 +388,10 @@ function isValidIsoDate(s) {
   return back === s;   // menolak tanggal mustahil, mis. 2026-02-31
 }
 
+// v11.169 — "Jumat, 18 Desember 2026" (lewat js/date-format.js)
 function fmtDateId(s) {
   if (!s) return '—';
-  const d = new Date(String(s) + 'T00:00:00');
-  if (isNaN(d.getTime())) return String(s);
-  return d.toLocaleDateString('id-ID', {
-    weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
-  });
+  return fmtTglHari(s, String(s));
 }
 
 async function onEditDate(doId) {
@@ -410,7 +406,7 @@ async function onEditDate(doId) {
 
   const input = prompt(
     `Tanggal kirim baru untuk ${d.do_no}\n` +
-    `Format: YYYY-MM-DD (sekarang: ${d.do_date})`,
+    `Format: YYYY-MM-DD (sekarang: ${fmtTgl(d.do_date, String(d.do_date || ''))})`,
     d.do_date
   );
   if (input === null) return;

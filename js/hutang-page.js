@@ -3,6 +3,8 @@ import { supabase } from './supabase-client.js';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess, canAccess } from './access.js';
 import { hasPermission, preloadPermissions } from './permissions.js';
+// v11.169 — format tanggal tampilan: dd-mmm-yyyy / dd-mm-yyyy (js/date-format.js)
+import { fmtTglMmm, fmtTglWaktu } from './date-format.js?v=11.175';
 import { agingHutang } from './reports.js';
 import { getValasBookRate } from './bank-accounts.js';
 import {
@@ -34,11 +36,10 @@ function fmtInt(n) {
   if (n === null || n === undefined) return '—';
   return Number(n).toLocaleString('id-ID');
 }
+// v11.169 — dd-mmm-yyyy (contoh 18-Des-2026)
 function fmtDate(d) {
   if (!d) return '—';
-  const dt = new Date(d + 'T00:00:00');
-  if (isNaN(dt)) return d;
-  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  return fmtTglMmm(d, String(d));
 }
 function statusBadge(s) {
   const map = {
@@ -1854,7 +1855,7 @@ async function loadClearingHistory() {
       <td data-label="Jumlah (IDR)" class="num">${fmt(r.amount_idr)}</td>
       <td data-label="Catatan">${esc(r.note || '')}</td>
       <td data-label="Jurnal">${r.journal_id ? `<span style="background:#dbeafe;color:#1e40af;padding:2px 6px;border-radius:4px;">JV</span>` : '—'}</td>
-      <td data-label="Oleh">${r.created_at ? new Date(r.created_at).toLocaleString('id-ID') : '—'}</td>
+      <td data-label="Oleh">${r.created_at ? fmtTglWaktu(r.created_at) : '—'}</td>
     </tr>
   `).join('');
 }

@@ -12,6 +12,8 @@ import {
 } from './journals.js?v=11.113.1';
 import { getProfileDirectory } from './users.js';
 import { supabase } from './supabase-client.js';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy (lihat js/date-format.js)
+import { fmtTgl, tglKeIso } from './date-format.js?v=11.175';
 
 const BASE_CURRENCY = 'IDR';
 
@@ -1029,7 +1031,7 @@ async function renderJournals() {
       return `
         <div class="journal-list-item${Number(j.id) === Number(state.focusId) ? ' focus' : ''}" data-jid="${j.id}">
           <div><b>${esc(j.journal_no)}</b>${badge}${payBadge} — ${esc(j.description || '')}</div>
-          <div class="meta">${j.journal_date}${cur} · Debit ${fmt(s.d)} · Kredit ${fmt(s.c)} · Input: ${creator}</div>
+          <div class="meta">${fmtTgl(j.journal_date)}${cur} · Debit ${fmt(s.d)} · Kredit ${fmt(s.c)} · Input: ${creator}</div>
           ${payNote}
           ${saNote}
           ${buttonsHtml}
@@ -1123,16 +1125,17 @@ async function onReverse(journalId, journalNo) {
   const today = new Date().toISOString().slice(0, 10);
   const input = prompt(
     `Reversal jurnal ${journalNo}\n\n` +
-    `Tanggal jurnal reversal (format YYYY-MM-DD).\n` +
-    `Default hari ini: ${today}.\n\n` +
+    `Tanggal jurnal reversal (format dd-mm-yyyy, contoh 30-11-2026).\n` +
+    `Default hari ini: ${fmtTgl(today)}.\n\n` +
     `Isi dengan tanggal di periode yang mau dikoreksi (mis. akhir bulan lalu) ` +
     `supaya koreksi masuk ke periode yang sama — selama periodenya BELUM dikunci.`,
-    today
+    fmtTgl(today)
   );
   if (input === null) return;                       // user batal
-  const journalDate = String(input).trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(journalDate)) {
-    toast('Format tanggal harus YYYY-MM-DD (contoh 2026-11-30)', true); return;
+  // v11.169 — terima ketikan dd-mm-yyyy / dd/mm/yyyy / yyyy-mm-dd, simpan sebagai ISO.
+  const journalDate = tglKeIso(input);
+  if (!journalDate) {
+    toast('Format tanggal harus dd-mm-yyyy (contoh 30-11-2026)', true); return;
   }
   if (journalDate > today) {
     toast('Tanggal reversal tidak boleh melewati hari ini', true); return;
@@ -1148,14 +1151,14 @@ async function onReverse(journalId, journalNo) {
   }
 
   if (!confirm(
-    `Reversal jurnal ${journalNo} bertanggal ${journalDate}?\n\n` +
+    `Reversal jurnal ${journalNo} bertanggal ${fmtTgl(journalDate)}?\n\n` +
     `Sistem akan membuat jurnal balik otomatis (nomor JV-${journalDate.slice(0,7).replace('-','')}-xxxx). ` +
     `Jurnal asli tetap tersimpan dengan tanda REVERSED dan tidak diubah tanggalnya.`
   )) return;
 
   try {
     const header = await reverseJournal(journalId, journalDate);
-    toast(`✓ Reversal dibuat: ${header.journal_no} (${header.journal_date})`);
+    toast(`✓ Reversal dibuat: ${header.journal_no} (${fmtTgl(header.journal_date)})`);
     if (state.editingId === journalId) resetForm();
     await renderJournals();
   } catch (err) {

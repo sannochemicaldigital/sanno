@@ -2,7 +2,7 @@
 import './input-clear.js';
 // v11.154 — helper generik Export CSV + Cetak A4 (tombol pakai data-export-table /
 // data-print-table di inventory.html).
-import './table-export.js?v=11.155.0';
+import './table-export.js?v=11.175';
 import { requireAuth, logout } from './auth.js';
 import { renderNav, requirePageAccess } from './access.js';
 import { hasPermission } from './permissions.js';
@@ -14,11 +14,13 @@ import { listUnits, createUnit, updateUnit, deleteUnit, reactivateUnit } from '.
 import {
   listSalesCategories, saveSalesCategory, listSalesCatalog, setSalesCatalog
 } from './sales-catalog.js';
-import { initBlendingTab } from './blending-page.js?v=11.151.1';
+import { initBlendingTab } from './blending-page.js?v=11.175';
+// v11.169 — format tanggal tampilan: dd-mm-yyyy / dd-mm-yyyy HH:MM (js/date-format.js)
+import { fmtTgl, fmtTglWaktu } from './date-format.js?v=11.175';
 
 // Penanda build — dipakai untuk memastikan browser sudah memuat versi terbaru
 // (naikkan angka ini + query string di inventory.html setiap kali file diubah).
-const BUILD = 'v11.166.1';
+const BUILD = 'v11.175';
 document.body.dataset.build = BUILD;
 console.log('[inventory-page] build', BUILD);
 
@@ -39,9 +41,10 @@ function fmt(n) {
 function todayISO() {
   return new Date().toISOString().slice(0, 10);
 }
+// Tanggal + jam lokal -> 18-12-2026 14:05
 function fmtDateTime(ts) {
   if (!ts) return '—';
-  try { return new Date(ts).toLocaleString('id-ID'); } catch { return esc(ts); }
+  return fmtTglWaktu(ts, esc(ts));
 }
 function statusBadge(status) {
   const map = {
@@ -78,6 +81,26 @@ const perms = {
   stockEdit: false             // v11.160 — edit/hapus Tambah Stok & Koreksi Stok (superadmin)
 };
 
+// v11.174 — tombol "Tambah Stok" SEMENTARA hanya untuk admin & superadmin.
+// Role disimpan di sini supaya guard di onStockIn() bisa memeriksanya juga.
+let currentRole = null;
+function isAdminPlus() {
+  return currentRole === 'admin' || currentRole === 'superadmin';
+}
+
+// v11.174 — buka/tutup form yang dilipat di balik tombol (Tambah Item / Tambah Stok).
+function wireFormToggle(btnId, bodyId, openText, closeText) {
+  const btn = document.getElementById(btnId);
+  const body = document.getElementById(bodyId);
+  if (!btn || !body) return;
+  btn.addEventListener('click', () => {
+    const willOpen = (body.style.display === 'none' || !body.style.display);
+    body.style.display = willOpen ? 'block' : 'none';
+    btn.textContent = willOpen ? closeText : openText;
+    btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+  });
+}
+
 // v11.160 — state modal edit data stok (Tambah Stok / Koreksi Stok)
 const stockEditState = { mode: null, movement: null, adj: null, item: null };
 const invFilter = {
@@ -90,7 +113,7 @@ function renderJournalBadge(r) {
     return '<span style="color:#9ca3af;" title="Tidak perlu jurnal (nilai selisih Rp 0)">—</span>';
   }
   if (r.journal_entry_id != null) {
-    const tgl = r.journal_posted_at ? new Date(r.journal_posted_at).toLocaleDateString('id-ID') : '';
+    const tgl = r.journal_posted_at ? fmtTgl(r.journal_posted_at, '') : '';
     const badge = `<span style="background:#d1fae5;color:#065f46;padding:2px 8px;border-radius:4px;font-weight:600;font-size:12px;">Sudah${tgl ? ' · ' + esc(tgl) : ''}</span>`;
     const batal = perms.stockAdjustPost
       ? ` <button type="button" class="btn btn-secondary" data-unpost-journal="${r.journal_entry_id}"
@@ -168,6 +191,7 @@ const scFilter = { search: '', categoryId: '', visible: '' };
 
   const role = await requirePageAccess('inventory');
   if (!role) return;
+  currentRole = role;   // v11.174 — dipakai guard tombol/form
 
   document.getElementById('logoutBtn').addEventListener('click', logout);
   await renderNav(document.getElementById('mainNav'), 'inventory');
@@ -191,8 +215,23 @@ const scFilter = { search: '', categoryId: '', visible: '' };
   perms.itemDelete   = await hasPermission('inventory.item.delete');
   perms.stockEdit    = await hasPermission('inventory.stock_edit');   // v11.160 (superadmin)
 
-  if (!perms.create)  document.getElementById('form-new-item').style.display = 'none';
-  if (!perms.stockIn) document.getElementById('form-stock-in').style.display = 'none';
+  // v11.174 — form Tambah Item & Tambah Stok kini dilipat di balik tombol.
+  // Kartu Tambah Item: tampil bila punya izin inventory.item.create.
+  const itemNewCard = document.getElementById('itemNewCard');
+  if (!perms.create) {
+    if (itemNewCard) itemNewCard.style.display = 'none';
+  } else {
+    wireFormToggle('toggleNewItemBtn', 'itemNewBody', '＋ Tambah Item Baru', '× Tutup Form Item');
+  }
+
+  // Kartu Stok Masuk: SEMENTARA hanya admin & superadmin (dan tetap wajib izin stock_in).
+  const stockInCard = document.getElementById('stockInCard');
+  const canStockIn = isAdminPlus() && perms.stockIn;
+  if (!canStockIn) {
+    if (stockInCard) stockInCard.style.display = 'none';
+  } else {
+    wireFormToggle('toggleStockInBtn', 'stockInBody', '＋ Tambah Stok', '× Tutup Form Stok Masuk');
+  }
   if (!perms.viewMovement) {
     const histCard = document.getElementById('tbody-movements')?.closest('.card');
     if (histCard) histCard.style.display = 'none';
@@ -369,7 +408,28 @@ async function renderInventory() {
 }
 
 // ============================================================
-// RENDER TABEL STOK — tampilan DRUM + info kg/ltr
+// SATUAN & KEMASAN (v11.170)
+// Kemasan lama (items.packaging_nama + packaging_isi_kg/ltr) HANYA berlaku
+// untuk satuan dasar kg/ltr. Satuan lain (mis. pcs) ditampilkan apa adanya:
+// qty + satuan item, TANPA konversi drum. Sebelum ini satuan selain ltr
+// dipaksa berlabel 'kg' sehingga item 'pcs' ikut tampil "drum" & "kg".
+// ============================================================
+function packUnitInfo(r) {
+  const raw = String(r?.unit ?? '').trim().toLowerCase();
+  const unit = raw || 'kg';        // perilaku lama: satuan kosong dianggap kg
+  const isLtr = unit === 'ltr' || unit === 'liter' || unit === 'lt';
+  const packable = isLtr
+    || unit === 'kg' || unit === 'kilogram' || unit === 'kgs' || unit === 'kilo';
+  const baseLabel = unit;
+  const isi = packable
+    ? (Number(isLtr ? r?.packaging_isi_ltr : r?.packaging_isi_kg) || 0)
+    : 0;
+  const packLabel = String(r?.packaging_nama ?? '').trim() || 'Drum';
+  return { unit, isLtr, packable, baseLabel, isi, packLabel };
+}
+
+// ============================================================
+// RENDER TABEL STOK — tampilan DRUM (kg/ltr) + info satuan item
 // ============================================================
 function renderInventoryTable() {
   const tbody = document.getElementById('tbody-inventory');
@@ -383,19 +443,15 @@ function renderInventoryTable() {
     return;
   }
 
-  // Helper: format drum + info kg/ltr
+  // Helper: format drum + info satuan dasar (hanya untuk item kg/ltr)
   function fmtDrum(r) {
     const stock = Number(r.stock_qty);
-    const isiKg  = Number(r.packaging_isi_kg)  || 0;
-    const isiLtr = Number(r.packaging_isi_ltr) || 0;
-    const unit = (r.unit || '').toLowerCase();
-    const isi = unit === 'ltr' ? isiLtr : isiKg;
-    const unitLabel = unit === 'ltr' ? 'ltr' : 'kg';
+    const { baseLabel, isi } = packUnitInfo(r);
 
     if (!isi || isi <= 0) {
       return {
         drum: '—',
-        kg: `${fmt(stock)} ${unitLabel}`,
+        kg: `${fmt(stock)} ${baseLabel}`,
         drumNum: null
       };
     }
@@ -407,7 +463,7 @@ function renderInventoryTable() {
 
     return {
       drum: drumStr,
-      kg: `${fmt(stock)} ${unitLabel}`,
+      kg: `${fmt(stock)} ${baseLabel}`,
       drumNum: drum
     };
   }
@@ -427,11 +483,15 @@ function renderInventoryTable() {
     const reservedFmt = fmtDrum({ ...i, stock_qty: reserved });
     const availFmt = fmtDrum({ ...i, stock_qty: available });
 
-    const packagingLabel = i.packaging_nama || 'Drum';
-    const packagingLower = packagingLabel.toLowerCase();
-    const isiLabel = i.unit === 'ltr'
-      ? (i.packaging_isi_ltr ? `${i.packaging_isi_ltr} ltr` : '')
-      : (i.packaging_isi_kg ? `${i.packaging_isi_kg} kg` : '');
+    // v11.170 — tampilan drum hanya bila satuan dasar kg/ltr DAN isi kemasan
+    // > 0. Satuan lain (mis. pcs) -> qty + satuan item, tanpa drum & tanpa kg.
+    const pinfo = packUnitInfo(i);
+    const hasPack = stockFmt.drumNum != null;
+    const packagingLabel = pinfo.packLabel;
+    const unitShort = hasPack ? pinfo.packLabel.toLowerCase() : pinfo.baseLabel;
+    const isiLabel = (pinfo.packable && pinfo.isi > 0)
+      ? `${fmt(pinfo.isi)} ${pinfo.baseLabel}`
+      : '';
 
     const stockColor = stock < 0 ? '#b91c1c' : (stock === 0 ? '#6b7280' : '#1a1a1a');
 
@@ -444,22 +504,24 @@ function renderInventoryTable() {
           <div>${esc(i.name)}</div>
           ${isiLabel ? `<div style="font-size:11px;color:#9ca3af;">${esc(packagingLabel)} · ${esc(isiLabel)}</div>` : ''}
         </td>
-        <td data-label="Stok (Drum)" class="num">
+        <td data-label="Stok" class="num">
           <div style="font-weight:700;font-size:15px;color:${stockColor};">
-            ${stockFmt.drum}
-            <span style="font-size:11px;font-weight:400;color:#6b7280;">${esc(packagingLower)}</span>
+            ${hasPack ? stockFmt.drum : fmt(stock)}
+            <span style="font-size:11px;font-weight:400;color:#6b7280;">${esc(unitShort)}</span>
           </div>
-          <div style="font-size:11px;color:#9ca3af;">(${stockFmt.kg})</div>
+          ${hasPack ? `<div style="font-size:11px;color:#9ca3af;">(${esc(stockFmt.kg)})</div>` : ''}
         </td>
         <td data-label="Reserved" class="num">
           ${reserved > 0
-            ? `<div style="font-weight:600;">${reservedFmt.drum} <span style="font-size:10px;color:#6b7280;">${esc(packagingLower)}</span></div>
-               <div style="font-size:10px;color:#9ca3af;">(${reservedFmt.kg})</div>`
+            ? (hasPack
+                ? `<div style="font-weight:600;">${reservedFmt.drum} <span style="font-size:10px;color:#6b7280;">${esc(unitShort)}</span></div>
+                   <div style="font-size:10px;color:#9ca3af;">(${esc(reservedFmt.kg)})</div>`
+                : `<div style="font-weight:600;">${fmt(reserved)} <span style="font-size:10px;color:#6b7280;">${esc(unitShort)}</span></div>`)
             : `<span style="color:#9ca3af;">0</span>`}
         </td>
         <td data-label="Available" class="num">
-          <div style="font-weight:600;${i.is_low_stock ? 'color:#b45309;' : ''}">${availFmt.drum} <span style="font-size:10px;color:#6b7280;">${esc(packagingLower)}</span></div>
-          <div style="font-size:10px;color:#9ca3af;">(${availFmt.kg})</div>
+          <div style="font-weight:600;${i.is_low_stock ? 'color:#b45309;' : ''}">${hasPack ? availFmt.drum : fmt(available)} <span style="font-size:10px;color:#6b7280;">${esc(unitShort)}</span></div>
+          ${hasPack ? `<div style="font-size:10px;color:#9ca3af;">(${esc(availFmt.kg)})</div>` : ''}
         </td>
         <td data-label="Min" class="num">${fmt(min)}</td>
         <td data-label="Status">${statusHtml}</td>
@@ -482,13 +544,10 @@ function renderInventoryTable() {
 // (state `cardState` dideklarasikan di bagian atas file)
 // ============================================================
 
-// Tanggal DB (YYYY-MM-DD) -> tampilan dd/mm/yyyy
+// v11.169 — Tanggal DB (YYYY-MM-DD) -> tampilan dd-mm-yyyy (dulu dd/mm/yyyy)
 function fmtDate(iso) {
   if (!iso) return '—';
-  const s = String(iso);
-  return /^\d{4}-\d{2}-\d{2}/.test(s)
-    ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`
-    : esc(s);
+  return fmtTgl(iso, esc(iso));
 }
 
 // qty di stock_movements selalu positif; arah ditentukan oleh type.
@@ -515,13 +574,14 @@ function cardChip(label, valueHtml, color) {
 // ---------- satuan kartu stok: dasar (kg/ltr) <-> drum ----------
 function cardUnitInfo() {
   const item = cardState.item || {};
-  const rawUnit = String(item.unit || '').toLowerCase();
-  const isLtr = rawUnit === 'ltr';
-  // Satuan dasar: ikuti kolom items.unit (kg/ltr/pcs/...), default kg
-  const baseLabel = rawUnit || 'kg';
-  const isi = Number(isLtr ? item.packaging_isi_ltr : item.packaging_isi_kg) || 0;
+  // v11.170 — satuan dasar ikuti kolom items.unit (kg/ltr/pcs/...), default kg;
+  // kemasan drum hanya berlaku untuk satuan kg/ltr (lihat packUnitInfo).
+  const info = packUnitInfo(item);
   const drumLabel = String(item.packaging_nama || 'drum').toLowerCase();
-  return { isLtr, baseLabel, isi, drumLabel };
+  return {
+    isLtr: info.isLtr, baseLabel: info.baseLabel, isi: info.isi,
+    drumLabel, packable: info.packable
+  };
 }
 
 // true bila mode drum aktif DAN item punya isi kemasan
@@ -563,7 +623,7 @@ function cardQtyUnitLabel() {
 
 // Sinkronkan tombol toggle + judul kolom tabel
 function paintCardUnitUi() {
-  const { baseLabel, drumLabel, isi } = cardUnitInfo();
+  const { baseLabel, drumLabel, isi, packable } = cardUnitInfo();
   const items = [['cardUnitBase', baseLabel], ['cardUnitDrum', drumLabel]];
   items.forEach(([id, label]) => {
     const btn = document.getElementById(id);
@@ -573,9 +633,11 @@ function paintCardUnitUi() {
     btn.classList.toggle('active', aktif);
     if (id === 'cardUnitDrum') {
       btn.disabled = !(isi > 0);
-      btn.title = isi > 0
-        ? `1 ${drumLabel} = ${fmt(isi)} ${baseLabel}`
-        : `Isi kemasan item belum diisi (packaging_isi_kg / packaging_isi_ltr)`;
+      btn.title = !packable
+        ? `Satuan item ${baseLabel} — kemasan drum hanya untuk satuan kg/ltr`
+        : (isi > 0
+            ? `1 ${drumLabel} = ${fmt(isi)} ${baseLabel}`
+            : `Isi kemasan item belum diisi (packaging_isi_kg / packaging_isi_ltr)`);
     }
   });
 
@@ -594,7 +656,8 @@ function paintCardUnitUi() {
 
 function setCardUnitMode(mode) {
   if (mode === 'drum') {
-    const { isi } = cardUnitInfo();
+    const { isi, packable, baseLabel } = cardUnitInfo();
+    if (!packable) { toast(`Satuan item ${baseLabel} tidak memakai kemasan drum`, true); return; }
     if (!(isi > 0)) { toast('Item ini belum punya isi kemasan (drum)', true); return; }
   }
   cardState.unitMode = mode === 'drum' ? 'drum' : 'base';
@@ -745,13 +808,13 @@ function renderItemCardHeader() {
   const stock = Number(item.stock_qty) || 0;
   const reserved = inv ? Number(inv.reserved_qty) || 0 : null;
   const available = inv ? Number(inv.available_qty) || 0 : null;
-  const { isi, baseLabel, drumLabel } = cardUnitInfo();
+  const { isi, baseLabel, drumLabel, packable } = cardUnitInfo();
 
   const subEl = document.getElementById('cardItemSub');
   if (subEl) {
     const bits = [item.name || '', item.unit ? `satuan ${item.unit}` : ''];
     if (!item.is_active) bits.push('NONAKTIF');
-    if (item.packaging_nama) {
+    if (packable && item.packaging_nama) {
       bits.push(`${item.packaging_nama}${isi > 0 ? ' · ' + fmt(isi) + ' ' + baseLabel : ''}`);
     }
     subEl.textContent = bits.filter(Boolean).join(' · ');
@@ -963,7 +1026,7 @@ function printItemCard() {
       <div>Stok saat ini: <b>${esc(stokTxt)}</b>${stokAlt ? ` (${esc(stokAlt)})` : ''}</div>
       ${perms.viewPrice ? `<div>HPP rata-rata: <b>${fmt(item.avg_cost)}</b> / ${esc(baseLabel)}</div>` : ''}
       <div>Total baris: <b>${fmt(rows.length)}</b></div>
-      <div>Dicetak: ${new Date().toLocaleString('id-ID')}</div>
+      <div>Dicetak: ${fmtTglWaktu(new Date())}</div>
     </div>
   </div>
   <table>
@@ -1073,22 +1136,20 @@ function wireItemCard() {
 
 // ---------- dropdown stok masuk ----------
 async function loadItemsForDropdown() {
-  if (!perms.stockIn) return;
+  // v11.174 — dropdown Stok Masuk tidak perlu diisi bila kartunya disembunyikan.
+  if (!perms.stockIn || !isAdminPlus()) return;
   try {
     allItems = await listItems();
     const sel = document.getElementById('stockInItem');
     if (!sel) return;
     sel.innerHTML = '<option value="">— pilih item —</option>' +
       allItems.map(i => {
-        const isiKg  = Number(i.packaging_isi_kg)  || 0;
-        const isiLtr = Number(i.packaging_isi_ltr) || 0;
-        const unit = (i.unit || '').toLowerCase();
-        const isi = unit === 'ltr' ? isiLtr : isiKg;
-        const unitLabel = unit === 'ltr' ? 'ltr' : 'kg';
-        const drumInfo = isi > 0
-          ? ` · ${(Number(i.stock_qty)/isi).toLocaleString('id-ID', {maximumFractionDigits:2})} ${(i.packaging_nama||'drum').toLowerCase()}`
+        // v11.170 — satuan ikut item (pcs/kg/ltr/...); drum hanya utk kg/ltr
+        const pinfo = packUnitInfo(i);
+        const drumInfo = pinfo.isi > 0
+          ? ` · ${(Number(i.stock_qty)/pinfo.isi).toLocaleString('id-ID', {maximumFractionDigits:2})} ${pinfo.packLabel.toLowerCase()}`
           : '';
-        return `<option value="${i.id}">${esc(i.sku)} — ${esc(i.name)} (stok: ${Number(i.stock_qty).toLocaleString('id-ID')} ${unitLabel}${drumInfo})</option>`;
+        return `<option value="${i.id}">${esc(i.sku)} — ${esc(i.name)} (stok: ${Number(i.stock_qty).toLocaleString('id-ID')} ${esc(pinfo.baseLabel)}${drumInfo})</option>`;
       }).join('');
   } catch (err) {
     console.error('loadItemsForDropdown:', err);
@@ -1126,7 +1187,7 @@ async function renderMovements() {
 
       return `
         <tr class="row-clickable" data-sku="${esc(m.items?.sku || '')}" title="Klik untuk membuka kartu stok">
-          <td data-label="Tanggal">${esc(m.movement_date)}</td>
+          <td data-label="Tanggal">${esc(fmtDate(m.movement_date))}</td>
           <td data-label="Item">${esc(m.items?.sku || '')} — ${esc(m.items?.name || '')}</td>
           <td data-label="Tipe"><span style="color:${typeColor};font-weight:600;">${esc(typeLabel)}</span></td>
           <td data-label="Qty" class="num">${fmt(m.qty)}</td>
@@ -1212,6 +1273,17 @@ async function onCreateItem(e) {
     if (unitVal === 'kg' && isiLtr != null && isiKg == null) {
       throw new Error('Item satuan kg: isi kemasan diisi di kolom "Isi Kemasan (kg)"');
     }
+    // v11.170 — kemasan lama (isi kg/ltr) hanya berlaku untuk satuan kg/ltr.
+    // Satuan lain (mis. pcs) ditampilkan apa adanya tanpa konversi drum.
+    const unitL = unitVal.toLowerCase();
+    const isPackUnit = unitL === 'ltr' || unitL === 'liter' || unitL === 'lt'
+      || unitL === 'kg' || unitL === 'kilogram' || unitL === 'kgs' || unitL === 'kilo';
+    if (!isPackUnit && (isiKg != null || isiLtr != null)) {
+      throw new Error(
+        `Satuan ${unitVal} tidak memakai Isi Kemasan (kg)/(ltr) — kosongkan kolom isi kemasan. `
+        + 'Kemasan bernama untuk satuan ini diatur lewat "Opsi kemasan" di kartu item (Master).'
+      );
+    }
 
     // v11.80 — SKU wajib & tidak boleh sama dengan item lain. Kalau kotak
     // dikosongkan manual, diisi ulang otomatis berurut.
@@ -1241,6 +1313,14 @@ async function onCreateItem(e) {
     f.min_stock.value = 0;
     await loadAll();
     await prefillItemSkuForm();   // v11.80 — SKU berikutnya untuk item baru
+    // v11.174 — form Tambah Item dilipat lagi setelah item tersimpan.
+    const itemBody = document.getElementById('itemNewBody');
+    const itemToggle = document.getElementById('toggleNewItemBtn');
+    if (itemBody && itemToggle) {
+      itemBody.style.display = 'none';
+      itemToggle.textContent = '＋ Tambah Item Baru';
+      itemToggle.setAttribute('aria-expanded', 'false');
+    }
   } catch (err) {
     toast('Gagal: ' + (err.message || err), true);
   } finally {
@@ -1326,6 +1406,8 @@ async function onDeleteItem(itemId, sku, btn) {
 async function onStockIn(e) {
   e.preventDefault();
   if (!perms.stockIn) { toast('Tidak ada akses stok masuk', true); return; }
+  // v11.174 — SEMENTARA tombol Tambah Stok hanya untuk admin & superadmin.
+  if (!isAdminPlus()) { toast('Tambah Stok sementara hanya untuk admin', true); return; }
   // v11.161.1 — peringatan (non-blocking) aturan pemakaian Stok Masuk:
   // fasilitas ini kurang relevan bila barang masuk sudah diinput dengan cara normal
   // melalui pembelian; untuk sementara hanya untuk barang pelengkap gudang yang
@@ -1611,7 +1693,7 @@ function renderStockAdjustRows(totalCount) {
       const journalBadge = renderJournalBadge(r);
       return `
         <tr>
-          <td data-label="Tanggal" style="white-space:nowrap;">${esc(r.adjust_date)}</td>
+          <td data-label="Tanggal" style="white-space:nowrap;">${esc(fmtDate(r.adjust_date))}</td>
           <td data-label="SKU">${esc(r.sku)}</td>
           <td data-label="Item">${esc(r.item_name)}</td>
           <td data-label="Satuan">${esc(r.unit)}</td>
@@ -1954,11 +2036,11 @@ async function saveStockEdit() {
     ? `Simpan perubahan Tambah Stok?\n\n`
       + `Qty ${fmt(st.movement.qty)} → ${fmt(qty)}\n`
       + `Harga satuan ${fmt(st.movement.unit_cost)} → ${fmt(cost)}\n`
-      + `Tanggal ${st.movement.movement_date} → ${date}\n\n`
+      + `Tanggal ${fmtDate(st.movement.movement_date)} → ${fmtDate(date)}\n\n`
       + `Stok dan HPP rata-rata item akan dihitung ulang.`
     : `Simpan perubahan Koreksi Stok?\n\n`
       + `Qty sesudah ${fmt(st.adj.qty_after)} → ${fmt(qty)}\n`
-      + `Tanggal ${st.adj.adjust_date} → ${date}\n`
+      + `Tanggal ${fmtDate(st.adj.adjust_date)} → ${fmtDate(date)}\n`
       + `Alasan: ${reasonLabel(st.adj.reason)} → ${reasonLabel(reason)}\n\n`
       + `Stok item akan disesuaikan (HPP rata-rata tidak berubah).`;
   if (!confirm(pesan)) return;
@@ -2013,7 +2095,7 @@ async function deleteStockInByMovement(movementId) {
   }
   const ok = confirm(
     `Hapus Tambah Stok ini?\n\n`
-    + `Tanggal ${m.movement_date}\n`
+    + `Tanggal ${fmtDate(m.movement_date)}\n`
     + `Qty ${fmt(m.qty)} @ Rp ${fmt(m.unit_cost)}\n`
     + (m.memo ? `Memo: ${m.memo}\n` : '')
     + `\nStok dan HPP rata-rata item dikembalikan seperti sebelum mutasi ini. Tidak bisa dibatalkan.`
@@ -2052,7 +2134,7 @@ async function deleteStockAdjustById(adjId) {
   const d = Number(adj.qty_delta) || 0;
   const ok = confirm(
     `Hapus Koreksi Stok ini?\n\n`
-    + `Tanggal ${adj.adjust_date}\n`
+    + `Tanggal ${fmtDate(adj.adjust_date)}\n`
     + `Qty ${fmt(adj.qty_before)} → ${fmt(adj.qty_after)} (selisih ${d > 0 ? '+' : ''}${fmt(d)})\n`
     + `Alasan: ${reasonLabel(adj.reason)}\n`
     + (adj.memo ? `Memo: ${adj.memo}\n` : '')
@@ -2364,7 +2446,7 @@ function opnameJournalInfoHtml(h, ji) {
 
   if (!ji) {
     if (h.journal_entry_id != null) {
-      const tgl = h.journal_posted_at ? new Date(h.journal_posted_at).toLocaleDateString('id-ID') : '';
+      const tgl = h.journal_posted_at ? fmtTgl(h.journal_posted_at, '') : '';
       return {
         badge: opnameJournalPill('#d1fae5', '#065f46', `Jurnal sudah${tgl ? ' · ' + esc(tgl) : ''}`),
         note: ''
@@ -2389,7 +2471,7 @@ function opnameJournalInfoHtml(h, ji) {
   const nomor = journals.map(j => j.journal_no).filter(Boolean);
   const locked = Array.isArray(ji.locked_dates) ? ji.locked_dates : [];
   const tglJurnal = journals[0]?.posted_at
-    ? new Date(journals[0].posted_at).toLocaleDateString('id-ID') : '';
+    ? fmtTgl(journals[0].posted_at, '') : '';
 
   if (pending > 0) {
     const izin = perms.stockAdjustPost
@@ -2455,7 +2537,7 @@ function renderOpnameHeader(h, ji = null) {
   el.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
       <div><b>${esc(h.opname_no)}</b> ${statusBadge(h.status)} ${journalBadge}</div>
-      <div>Tanggal: <b>${esc(h.opname_date)}</b></div>
+      <div>Tanggal: <b>${esc(fmtDate(h.opname_date))}</b></div>
       <div>Dibuat: ${esc(fmtDateTime(h.created_at))}</div>
       ${h.submitted_at ? `<div>Submit: ${esc(fmtDateTime(h.submitted_at))}</div>` : ''}
       ${h.executed_at ? `<div>Eksekusi: ${esc(fmtDateTime(h.executed_at))}</div>` : ''}
@@ -2638,7 +2720,7 @@ async function saveOpnameDraft() {
 function printOpnameForm() {
   if (!currentOpnameId) return;
   const h = window.__currentOpnameHeader || {};
-  const tanggal = h.opname_date || '';
+  const tanggal = h.opname_date ? fmtDate(h.opname_date) : '';
   const catatan = h.notes || '';
 
   const shortName = (s, max = 40) => {
@@ -2706,7 +2788,7 @@ function printOpnameForm() {
     </div>
     <div class="meta" style="text-align:right;">
       <div>Total item: <b>${opnameLinesCache.length}</b></div>
-      <div>Dicetak: ${new Date().toLocaleString('id-ID')}</div>
+      <div>Dicetak: ${fmtTglWaktu(new Date())}</div>
     </div>
   </div>
   <table>
@@ -3004,7 +3086,7 @@ async function loadOpnameHistory(append = false) {
     const html = rows.map(r => `
       <tr>
         <td data-label="No"><b>${esc(r.opname_no)}</b></td>
-        <td data-label="Tanggal">${esc(r.opname_date)}</td>
+        <td data-label="Tanggal">${esc(fmtDate(r.opname_date))}</td>
         <td data-label="Status">${statusBadge(r.status)}</td>
         <td data-label="Line" class="num">${fmt(r.line_count)}</td>
         <td data-label="Adjust" class="num" style="color:#059669;font-weight:600;">${Number(r.adjusted_count)||0}</td>
@@ -3606,13 +3688,13 @@ async function printPriceListForm() {
     <div>
       <h1>DAFTAR HARGA</h1>
       <div class="meta">
-        <div><b>Tanggal</b> ${esc(new Date().toLocaleDateString('id-ID'))}</div>
+        <div><b>Tanggal</b> ${esc(fmtTgl(new Date()))}</div>
         ${filterInfo.length ? `<div><b>Filter</b> ${esc(filterInfo.join(' · '))}</div>` : ''}
       </div>
     </div>
     <div class="meta" style="text-align:right;">
       <div>Total item: <b>${priceListRowsCache.length}</b></div>
-      <div>Dicetak: ${new Date().toLocaleString('id-ID')}</div>
+      <div>Dicetak: ${fmtTglWaktu(new Date())}</div>
     </div>
   </div>
   <table>
