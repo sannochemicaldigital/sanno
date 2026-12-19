@@ -29,11 +29,17 @@
     <!-- ==================== TAB: STOK & ITEM ==================== -->
     <section id="tab-stock" class="tab-panel">
 
-      <!-- FORM ITEM BARU -->
-      <div class="card">
-        <h3 style="margin-top:0;font-size:16px;">Tambah Item Baru</h3>
+      <!-- FORM ITEM BARU (v11.174 — dilipat, dibuka lewat tombol) -->
+      <div class="card" id="itemNewCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;">Tambah Item Baru</h3>
+          <button type="button" id="toggleNewItemBtn" class="btn btn-secondary"
+                  aria-expanded="false" aria-controls="itemNewBody"
+                  style="padding:6px 12px;font-size:13px;">＋ Tambah Item Baru</button>
+        </div>
+        <div id="itemNewBody" style="display:none;margin-top:12px;">
         <p style="font-size:13px;color:#6b7280;margin-top:0;">
-          Item baru selalu mulai dengan stok 0. Untuk menambah stok, gunakan form di bawah.
+          Item baru selalu mulai dengan stok 0. Untuk menambah stok, gunakan tombol Stok Masuk di bawah.
         </p>
         <form id="form-new-item">
           <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
@@ -75,7 +81,8 @@
             <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">
               Isi kemasan dipakai untuk menampilkan stok dalam drum di Daftar Stok dan kartu stok.
               Contoh: nama <b>Drum</b>, isi kg <b>200</b> → stok 1.000 kg tampil sebagai 5 drum.
-              Kosongkan bila item tidak dikemas.
+              Kosongkan bila item tidak dikemas. <b>Hanya untuk satuan kg/ltr</b> — item bersatuan
+              lain (mis. <b>pcs</b>) ditampilkan sesuai satuannya, tanpa konversi drum/kg.
             </p>
             <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
               <div class="form-row">
@@ -101,11 +108,18 @@
             <button type="submit" class="btn btn-primary" id="createItemBtn">Simpan Item</button>
           </div>
         </form>
+        </div>
       </div>
 
-      <!-- FORM STOK MASUK -->
-      <div class="card">
-        <h3 style="margin-top:0;font-size:16px;">Stok Masuk</h3>
+      <!-- FORM STOK MASUK (v11.174 — dilipat; SEMENTARA hanya admin+) -->
+      <div class="card" id="stockInCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:16px;">Stok Masuk</h3>
+          <button type="button" id="toggleStockInBtn" class="btn btn-secondary"
+                  aria-expanded="false" aria-controls="stockInBody"
+                  style="padding:6px 12px;font-size:13px;">＋ Tambah Stok</button>
+        </div>
+        <div id="stockInBody" style="display:none;margin-top:12px;">
         <p style="font-size:13px;color:#6b7280;margin-top:0;">
           Menambah qty stok item yang sudah ada. Harga satuan dipakai untuk menghitung HPP rata-rata.
         </p>
@@ -148,6 +162,7 @@
             <button type="submit" class="btn btn-primary" id="stockInBtn">Tambah Stok</button>
           </div>
         </form>
+        </div>
       </div>
 
       <!-- DAFTAR STOK -->
@@ -183,7 +198,7 @@
               <tr>
                 <th>SKU</th>
                 <th>Nama</th>
-                <th class="num">Stok (Drum)</th>
+                <th class="num">Stok</th>
                 <th class="num">Reserved</th>
                 <th class="num">Available</th>
                 <th class="num">Min</th>
@@ -1131,6 +1146,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/inventory-page.js?v=11.166.1"></script>
+  <script type="module" src="./js/inventory-page.js?v=11.175"></script>
 </body>
 </html>

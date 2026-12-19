@@ -188,6 +188,8 @@
       trialBalance, cashflow, agingPiutang, agingHutang,
       salesReport, labaRugi, neraca
     } from './js/reports.js?v=11.133';
+    // v11.169 — format tanggal cetak: "18 Desember 2026" (js/date-format.js)
+    import { fmtTglPanjang, fmtTglWaktu } from './js/date-format.js?v=11.175';
 
     // ============================================================
     // UTIL
@@ -203,11 +205,10 @@
     function fmtInt(n) {
       return Number(n || 0).toLocaleString('id-ID');
     }
+    // v11.169 — 18 Desember 2026 (lewat js/date-format.js)
     function fmtDate(d) {
       if (!d) return '—';
-      return new Date(d).toLocaleDateString('id-ID', {
-        day: '2-digit', month: 'long', year: 'numeric'
-      });
+      return fmtTglPanjang(d, String(d));
     }
     function periodLabel(from, to) {
       if (!from && !to) return 'Semua Periode';
@@ -231,7 +232,7 @@
           <div class="company-right">
             <div class="doc-title">${esc(title)}</div>
             <div class="doc-period">Periode: ${periodLabel(from, to)}</div>
-            <div class="doc-date">Dicetak: ${new Date().toLocaleString('id-ID')}</div>
+            <div class="doc-date">Dicetak: ${fmtTglWaktu(new Date())}</div>
           </div>
         </div>`;
     }
@@ -324,7 +325,7 @@
 
       const detailHtml = rows.map(r => `
         <tr>
-          <td>${esc(r.journal_date)}</td>
+          <td>${esc(fmtDate(r.journal_date))}</td>
           <td>${esc(r.journal_no)}</td>
           <td>${esc(r.account_code)} — ${esc(r.account_name)}</td>
           <td>${esc(r.description || '')}</td>

@@ -224,6 +224,9 @@
               serta label pada SO/DO/invoice. Contoh: nama <b>Drum</b>, isi kg <b>200</b> →
               stok 1.000 kg tampil sebagai 5 drum. Kosongkan bila item tidak dikemas.
               Untuk item satuan <b>ltr</b> isi yang dipakai adalah kolom ltr, untuk <b>kg</b> kolom kg.
+              <b>Hanya untuk satuan kg/ltr</b> — item bersatuan lain (mis. <b>pcs</b>) ditampilkan
+              sesuai satuannya, tanpa konversi drum/kg; kemasan bernama untuk satuan tersebut
+              diatur lewat &quot;Opsi kemasan&quot; di kartu item.
             </p>
             <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(140px,1fr));">
               <div class="form-row"><label>Nama Kemasan</label><input name="packaging_nama" placeholder="Drum" maxlength="40"></div>
@@ -282,6 +285,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/master.js?v=11.166.1"></script>
+  <script type="module" src="./js/master.js?v=11.170"></script>
 </body>
 </html>

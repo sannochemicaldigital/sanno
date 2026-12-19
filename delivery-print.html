@@ -275,6 +275,8 @@
     import { requireAuth } from './js/auth.js';
     import { getCompanyProfile } from './js/company.js';
     import { supabase } from './js/supabase-client.js';
+    // v11.169 — format tanggal cetak: "18 Desember 2026" / "Jumat, 18 Desember 2026"
+    import { fmtTglPanjang, fmtTglHari, fmtTglWaktu } from './js/date-format.js?v=11.175';
 
     // v11.88 — penanda build (verifikasi cache di browser / edge Vercel)
     // v11.92.3 — nama pada blok "Kepada" memakai partners.legal_name
@@ -322,22 +324,16 @@ function partnerAddressBlock(partner) {
         minimumFractionDigits: 0, maximumFractionDigits: 4
       });
     }
+    // v11.169 — 18 Desember 2026 (lewat js/date-format.js)
     function fmtDate(d) {
       if (!d) return '—';
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return '—';
-      return dt.toLocaleDateString('id-ID', {
-        day: '2-digit', month: 'long', year: 'numeric'
-      });
+      return fmtTglPanjang(d, '—');
     }
     // Tanggal pengiriman: tampilkan nama hari supaya jelas dikirim hari apa
+    // -> "Jumat, 18 Desember 2026"
     function fmtDateDay(d) {
       if (!d) return '—';
-      const dt = new Date(d);
-      if (isNaN(dt.getTime())) return '—';
-      return dt.toLocaleDateString('id-ID', {
-        weekday: 'long', day: '2-digit', month: 'long', year: 'numeric'
-      });
+      return fmtTglHari(d, '—');
     }
 
     // ============================================================
@@ -592,7 +588,7 @@ function partnerAddressBlock(partner) {
           </div>
 
           ${company.notes ? `<div class="footer-notes">${esc(company.notes)}</div>` : ''}
-          <div class="printed-at">Dicetak: ${new Date().toLocaleString('id-ID')}</div>
+          <div class="printed-at">Dicetak: ${fmtTglWaktu(new Date())}</div>
         `;
 
         // Set title halaman untuk nama file PDF

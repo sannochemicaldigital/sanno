@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Koreksi Darurat — Sanno Accounting</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='14' font-size='14'>🛠️</text></svg>">
+  <link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <h1>Koreksi Darurat</h1>
+      <button class="btn btn-danger" id="logoutBtn">Keluar</button>
+    </div>
+
+    <nav class="nav" id="mainNav"></nav>
+
+    <!-- ==================== PERINGATAN BACA-SAJA ==================== -->
+    <div class="card" style="border-left:4px solid #dc2626;">
+      <h3 style="margin:0;font-size:16px;">Peta Dampak Koreksi — Hanya Superadmin (BACA-SAJA)</h3>
+      <p style="font-size:13px;color:#6b7280;margin:6px 0 0;">
+        Halaman ini <b>tidak mengubah data apa pun</b>. Fungsinya memetakan dokumen
+        apa saja yang ikut terdampak sebelum Anda mengedit / menghapus / mengoreksi
+        tanggal, qty, item, harga, atau pembayaran. Ikuti daftar <b>Langkah</b>
+        dari atas ke bawah (hilir &rarr; hulu). Jangan pernah menghapus baris
+        langsung di SQL Editor.
+      </p>
+    </div>
+
+    <!-- ==================== PENCARIAN DOKUMEN ==================== -->
+    <div class="card">
+      <h3 style="margin:0 0 4px;font-size:16px;">Cari Dokumen</h3>
+      <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
+        Ketik minimal 3 karakter: potongan nomor dokumen (mis. <b>DO-202611</b>,
+        <b>JV-202611-0001</b>, <b>GRN-202611</b>, <b>PAY-202611</b>,
+        <b>OPN-202611</b>, <b>BLD-202611</b>, <b>PR-202611</b>), SKU item,
+        atau nama partner. Maksimal 40 hasil.
+      </p>
+      <form id="form-cari" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <input type="text" id="cariTeks" maxlength="60" autocomplete="off"
+               placeholder="mis. DO-202611-0003"
+               style="flex:1;min-width:220px;padding:8px 10px;border:1px solid #d0d5dd;border-radius:6px;">
+        <button type="submit" class="btn btn-primary" id="btnCari" style="padding:8px 16px;font-size:13px;">
+          Cari
+        </button>
+        <button type="button" class="btn btn-secondary" id="btnReset" style="padding:8px 16px;font-size:13px;">
+          Bersihkan
+        </button>
+      </form>
+      <div id="cariInfo" style="font-size:12px;color:#6b7280;margin:10px 0 0;"></div>
+
+      <div class="table-wrap" id="cariWrap" style="display:none;margin-top:10px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Jenis Dokumen</th>
+              <th>Nomor</th>
+              <th>Tanggal</th>
+              <th>Status</th>
+              <th>Periode</th>
+              <th>Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyCari"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ==================== PETA DAMPAK ==================== -->
+    <div id="dampakCard" style="display:none;">
+
+      <div class="card" id="dampakRingkas">
+        <div id="dampakHeader"></div>
+      </div>
+
+      <div class="card" id="dampakPeringatanCard" style="display:none;border-left:4px solid #f59e0b;">
+        <h3 style="margin:0 0 8px;font-size:16px;">Peringatan</h3>
+        <div id="dampakPeringatan"></div>
+      </div>
+
+      <div class="card" id="dampakMasterCard" style="display:none;">
+        <h3 style="margin:0 0 8px;font-size:16px;">Pemakaian Master Data</h3>
+        <p style="font-size:12px;color:#6b7280;margin:0 0 8px;">
+          Item / partner tidak ditelusuri baris-per-baris (data bisa puluhan ribu).
+          Hanya jumlah pemakaian per tabel yang ditampilkan. Yang masih dipakai
+          <b>tidak boleh dihapus</b>.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Tabel</th><th class="num">Jumlah Baris</th></tr>
+            </thead>
+            <tbody id="tbodyRingkas"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" id="dampakLangkahCard">
+        <h3 style="margin:0 0 4px;font-size:16px;">Langkah Kerja (Urutan Hilir &rarr; Hulu)</h3>
+        <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
+          Kerjakan dari nomor 1 ke bawah. Baris dengan tanda
+          <b style="color:#991b1b;">TERKUNCI</b> belum punya pembalik resmi —
+          <b>jangan</b> dihapus manual; catat sebagai kebutuhan koreksi Fase 1 / 2.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">No</th>
+                <th>Dokumen</th>
+                <th>Tanggal</th>
+                <th>Status</th>
+                <th>Bisa?</th>
+                <th>Halaman</th>
+                <th>Aksi</th>
+                <th>RPC</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyLangkah"></tbody>
+          </table>
+        </div>
+        <div id="langkahCatatan" style="font-size:12px;color:#374151;margin:10px 0 0;"></div>
+      </div>
+
+      <div class="card" id="dampakSimpulCard">
+        <h3 style="margin:0 0 4px;font-size:16px;">Semua Simpul Terkait</h3>
+        <p style="font-size:13px;color:#6b7280;margin:0 0 10px;">
+          Semua dokumen yang ditemukan peta (kedalaman 0 = dokumen akar).
+          Klik <b>Jadikan akar</b> untuk memetakan dokumen lain sebagai titik awal.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">Kedalaman</th>
+                <th>Tabel</th>
+                <th>Nomor</th>
+                <th>Tanggal</th>
+                <th>Status</th>
+                <th class="num">Nominal / Qty</th>
+                <th>Periode</th>
+                <th>Bisa?</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="tbodySimpul"></tbody>
+          </table>
+        </div>
+        <div id="simpulInfo" style="font-size:12px;color:#6b7280;margin:10px 0 0;"></div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script type="module" src="./js/koreksi-page.js?v=11.175"></script>
+</body>
+</html>
